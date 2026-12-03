@@ -50,7 +50,7 @@ jobs:
   prepare:
     needs: tools
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 20
     permissions:
       contents: read
@@ -142,7 +142,7 @@ jobs:
   publish:
     if: ${{ inputs.operation == 'publish' && github.ref == 'refs/heads/main' }}
     needs: [tools, prepare]
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 15
     environment: plugin-release
     permissions:
