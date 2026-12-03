@@ -1,0 +1,9 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "description": "Delegate work to local Codex and assess the evidence in your Antigravity conversation.",
+  "repository": "https://github.com/Zack-Zz/codex-plugin-any",
+  "license": "Apache-2.0",
+  "suggestedPrompts": [
+    "Ask Codex for a read-only review in this worktree and check its evidence."
+  ]
+}

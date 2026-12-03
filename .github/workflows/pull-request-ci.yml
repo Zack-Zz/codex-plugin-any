@@ -2,6 +2,8 @@ name: Pull Request CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -26,10 +28,23 @@ jobs:
         run: npm ci
 
       - name: Install Codex CLI
-        run: npm install -g @openai/codex
+        run: npm install -g @openai/codex@0.173.0
 
       - name: Run test suite
         run: npm test
 
       - name: Run build
         run: npm run build
+
+      - name: Read the packaging tool revision
+        id: tools
+        run: |
+          node -e 'const lock = require("./plugins/codex/release/toolchain.lock.json"); if (lock.repository !== "Zack-Zz/ai-code" || !/^[a-f0-9]{40}$/.test(lock.revision)) process.exit(1); require("fs").appendFileSync(process.env.GITHUB_OUTPUT, "revision=" + lock.revision + "\n")'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Zack-Zz/ai-code
+          ref: ${{ steps.tools.outputs.revision }}
+          path: .packaging-tools
+          persist-credentials: false
+      - name: Build and check native installers
+        run: python3 scripts/check-packages.py --tools .packaging-tools

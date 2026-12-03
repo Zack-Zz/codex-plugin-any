@@ -1,225 +1,203 @@
-import fs from "node:fs";
-import path from "node:path";
-import test from "node:test";
-import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PLUGIN_ROOT = path.join(ROOT, 'plugins/codex');
+const read = name => fs.readFileSync(path.join(PLUGIN_ROOT, name), 'utf8');
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PLUGIN_ROOT = path.join(ROOT, "plugins", "codex");
+for (const name of ['review', 'adversarial-review', 'rescue']) {
+  test(`${name} routes work through the original host and shared alignment protocol`, () => {
+    const doc = read(`commands/${name}.md`);
+    assert.match(doc, /delegate-to-codex/);
+    assert.match(doc, /align/);
+    assert.match(doc, /accept-alignment/);
+    assert.match(doc, /two.*rounds|both.*rounds/i);
+    assert.match(doc, /host.*assess|host.*accept/i);
+    assert.doesNotMatch(doc, /output verbatim|stdout.*as-is|companion\.mjs" (task|review|adversarial-review)(?:[\s`]|$)|subagent_type:/i);
+    assert.doesNotMatch(doc, /^context:\s*fork/m);
+  });
+}
+for (const name of ['review', 'adversarial-review']) {
+  test(`${name} preserves read-only target selection and wait preference`, () => {
+    const doc = read(`commands/${name}.md`);
+    assert.match(doc, /review-only/i);
+    assert.match(doc, /read-only/);
+    assert.match(doc, /review-target/);
+    assert.match(doc, /--base/);
+    assert.match(doc, /--scope/);
+    assert.match(doc, /--wait/);
+    assert.match(doc, /--background/);
+    assert.match(doc, /AskUserQuestion/);
+    assert.match(doc, /untracked/i);
+    assert.match(doc, /target.*brief|brief.*target/i);
+  });
+}
+test('rescue keeps explicit runtime selection and task identity without auto-resume', () => {
+  const doc = read('commands/rescue.md');
+  for (const flag of ['--resume', '--fresh', '--model', '--effort', '--background', '--wait']) assert.ok(doc.includes(flag), flag);
+  assert.match(doc, /taskId/);
+  assert.match(doc, /jobId/);
+  assert.match(doc, /spark.*gpt-5\.3-codex-spark/);
+  assert.match(doc, /no (?:extra|additional).*permission confirmation/i);
+  assert.doesNotMatch(doc, /task-resume-candidate|--resume-last|default.*write-capable/i);
+});
+for (const name of ['result', 'status', 'cancel']) {
+  test(`${name} uses bound task/job identities and host assessment`, () => {
+    const doc = read(`commands/${name}.md`);
+    assert.match(doc, /delegate-to-codex/);
+    assert.match(doc, /taskId/);
+    assert.match(doc, /jobId/);
+    assert.match(doc, /conversation/i);
+    assert.doesNotMatch(doc, /!`.*companion|(?:Return|Present) (?:the )?output verbatim|full command output/i);
+  });
+}
+test('legacy agent and internal skills cannot reinstate raw forwarding or one-step execution', () => {
+  for (const file of ['agents/codex-rescue.md', 'skills/codex-cli-runtime/SKILL.md', 'skills/codex-result-handling/SKILL.md', 'skills/gpt-5-4-prompting/SKILL.md']) {
+    const doc = read(file);
+    assert.match(doc, /delegate-to-codex/);
+    assert.doesNotMatch(doc, /companion\.mjs" task|--resume-last|return.*stdout.*(as-is|unchanged)|return nothing|Use built-in `review`/i);
+  }
+  const agent = read('agents/codex-rescue.md');
+  assert.match(agent, /original.*conversation|original.*host/i);
+  assert.match(agent, /explicit.*rescue/i);
+});
+test('same command names remain available without a recursive continue command', () => {
+  assert.deepEqual(fs.readdirSync(path.join(PLUGIN_ROOT, 'commands')).sort(), ['adversarial-review.md', 'cancel.md', 'rescue.md', 'result.md', 'review.md', 'setup.md', 'status.md', 'transfer.md']);
+});
+test('session hooks and shared owner binding remain registered with a short Stop handoff', () => {
+  const hooks = JSON.parse(read('hooks/hooks.json')).hooks;
+  for (const event of ['SessionStart', 'SessionEnd', 'Stop', 'PreToolUse']) assert.ok(hooks[event], event);
+  assert.equal(hooks.UserPromptSubmit, undefined);
+  assert.ok(hooks.Stop[0].hooks[0].timeout <= 10);
+});
+test('setup and transfer retain their explicit non-work runtime commands', () => {
+  assert.match(read('commands/setup.md'), /codex-companion\.mjs" setup --json \$ARGUMENTS/);
+  assert.match(read('commands/setup.md'), /AskUserQuestion/);
+  assert.match(read('commands/transfer.md'), /codex-companion\.mjs" transfer "\$ARGUMENTS"/);
+});
 
-function read(relativePath) {
-  return fs.readFileSync(path.join(PLUGIN_ROOT, relativePath), "utf8");
+
+test('review commands use directory inputs and natural-language calibration without mandatory waiting questions', () => {
+  for (const name of ['review', 'adversarial-review']) {
+    const doc = read(`commands/${name}.md`);
+    for (const word of ['--directory', '--cwd', 'directory', 'requestId', 'deliveredAnswer']) assert.ok(doc.includes(word), `${name}: ${word}`);
+    assert.match(doc, /current contents/);
+    assert.match(doc, /natural.language|own words/i);
+    assert.match(doc, /omit.*(?:hash|version)|(?:hash|version).*omit/i);
+    assert.doesNotMatch(doc, /Use `AskUserQuestion` once|with taskId, alignmentVersion|previous jobId\/resultVersion/);
+  }
+});
+test('task commands allow directory-bound identities and acknowledge the answer actually delivered', () => {
+  for (const name of ['rescue', 'status', 'result', 'cancel']) {
+    const doc = read(`commands/${name}.md`);
+    assert.match(doc, /directory/);
+    assert.match(doc, /requestId/);
+    assert.match(doc, /taskId/);
+  }
+  for (const name of ['rescue', 'result']) assert.match(read(`commands/${name}.md`), /deliveredAnswer/);
+});
+
+test('review commands preserve a single file through target selection and shared requests', () => {
+  for (const name of ['review', 'adversarial-review']) {
+    const doc = read(`commands/${name}.md`);
+    assert.match(doc, /--file/);
+    assert.match(doc, /positional.*files/i);
+    assert.match(doc, /current contents/);
+    assert.match(doc, /absolute `file`/);
+    assert.match(doc, /`brief\.file`/);
+    assert.match(doc, /mutually exclusive/i);
+    assert.match(doc, /file.*(?:hash|digest).*omit|omit.*(?:hash|digest)/i);
+    assert.match(doc, /single file|selected file/i);
+  }
+});
+
+test('review commands require the host to understand and reconcile every finding before delivery', () => {
+  for (const name of ['review', 'adversarial-review']) {
+    const doc = read(`commands/${name}.md`);
+    assert.match(doc, /each.*finding/i);
+    assert.match(doc, /trigger.*cause.*impact.*evidence/i);
+    assert.match(doc, /same.*(?:thread|task)/i);
+    assert.match(doc, /followup/);
+    assert.match(doc, /own words/i);
+    assert.match(doc, /confirmed.*withdrawn.*unverified/i);
+    assert.match(doc, /contradict/i);
+    assert.match(doc, /round.by.round/i);
+  }
+});
+
+for (const file of ['commands/review.md', 'commands/adversarial-review.md', 'commands/rescue.md', 'skills/codex-cli-runtime/SKILL.md']) {
+  test(`${file} describes prompt-only alignment and direct accepted-task execution`, () => {
+    const doc = read(file);
+    const example = doc.match(/`(\{"operation":"align"[^\n]+?\})`/);
+    assert.ok(example, 'A usable first alignment request is documented');
+    const request = JSON.parse(example[1]);
+    assert.equal(request.operation, 'align');
+    assert.ok(request.prompt?.trim());
+    assert.ok(request.requestId?.trim());
+    assert.ok(Boolean(request.file) !== Boolean(request.directory));
+    assert.equal(request.userText, undefined);
+    assert.equal(request.access, undefined);
+    assert.match(doc, /own words/i);
+    assert.match(doc, /kind/);
+    assert.match(doc, /brief/);
+    assert.match(doc, /start.*continue/);
+    assert.match(doc, /without repeating.*(?:userText|original instruction).*access/i);
+    assert.doesNotMatch(doc, /preserve exact `?userText|write.*requires.*original user's authoriz|only use workspace-write.*explicitly authorized|read-only investigation is the default unless/i);
+  });
 }
 
-test("review command uses AskUserQuestion and background Bash while staying review-only", () => {
-  const source = read("commands/review.md");
-  assert.match(source, /AskUserQuestion/);
-  assert.match(source, /\bBash\(/);
-  assert.match(source, /Do not fix issues/i);
-  assert.match(source, /review-only/i);
-  assert.match(source, /return Codex's output verbatim to the user/i);
-  assert.match(source, /```bash/);
-  assert.match(source, /```typescript/);
-  assert.match(source, /review "\$ARGUMENTS"/);
-  assert.match(source, /\[--scope auto\|working-tree\|branch\]/);
-  assert.match(source, /run_in_background:\s*true/);
-  assert.match(source, /command:\s*`node "\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/codex-companion\.mjs" review "\$ARGUMENTS"`/);
-  assert.match(source, /description:\s*"Codex review"/);
-  assert.match(source, /Do not call `BashOutput`/);
-  assert.match(source, /Return the command stdout verbatim, exactly as-is/i);
-  assert.match(source, /git status --short --untracked-files=all/);
-  assert.match(source, /git diff --shortstat/);
-  assert.match(source, /Treat untracked files or directories as reviewable work/i);
-  assert.match(source, /Recommend waiting only when the review is clearly tiny, roughly 1-2 files total/i);
-  assert.match(source, /In every other case, including unclear size, recommend background/i);
-  assert.match(source, /The companion script parses `--wait` and `--background`/i);
-  assert.match(source, /Claude Code's `Bash\(..., run_in_background: true\)` is what actually detaches the run/i);
-  assert.match(source, /When in doubt, run the review/i);
-  assert.match(source, /\(Recommended\)/);
-  assert.match(source, /does not support staged-only review, unstaged-only review, or extra focus text/i);
-});
+const workflowDocs = [
+  'skills/delegate-to-codex/SKILL.md',
+  'skills/delegate-to-codex/references/workflow.md',
+  'skills/codex-cli-runtime/SKILL.md',
+  'commands/rescue.md',
+];
+for (const file of workflowDocs) {
+  test(`${file} routes each pending decision to the current host without ending the turn`, () => {
+    const doc = read(file);
+    for (const field of ['pendingDecisions', 'params', 'requestId', 'taskId', 'jobId', 'expectedTurnId', 'decisionId', 'approve', 'decline', 'cancel', 'answers', 'content', 'source']) assert.ok(doc.includes(field), `${file}: ${field}`);
+    assert.match(doc, /respond/);
+    assert.match(doc, /same.*(?:process|worker).*turn/i);
+    assert.match(doc, /command.*path.*impact.*authoriz/i);
+    assert.match(doc, /continue.*watch|watch.*continue/i);
+    assert.match(doc, /approvalPolicy/);
+    assert.match(doc, /approvalsReviewer/);
+    assert.match(doc, /omit/i);
+    assert.match(doc, /never.*(?:blind|blanket).*approv/i);
+    assert.match(doc, /permanent.*(?:permission|escalat)|(?:permission|escalat).*permanent/i);
+    assert.doesNotMatch(doc, /native_decision_required|pending native handling|never approve.*behalf|leave defaults unset/i);
+  });
+  test(`${file} exposes conversation settings with executor defaults and per-task overrides`, () => {
+    const doc = read(file);
+    for (const field of ['gpt-6.2-sol', 'max', 'approvalMode', 'host', 'user', 'preferences', 'configure', 'reset', 'brief']) assert.ok(doc.includes(field), `${file}: ${field}`);
+    assert.match(doc, /new task|next task/i);
+    assert.match(doc, /global.*config/i);
+  });
+}
 
-test("adversarial review command uses AskUserQuestion and background Bash while staying review-only", () => {
-  const source = read("commands/adversarial-review.md");
-  assert.match(source, /AskUserQuestion/);
-  assert.match(source, /\bBash\(/);
-  assert.match(source, /Do not fix issues/i);
-  assert.match(source, /review-only/i);
-  assert.match(source, /return Codex's output verbatim to the user/i);
-  assert.match(source, /```bash/);
-  assert.match(source, /```typescript/);
-  assert.match(source, /adversarial-review "\$ARGUMENTS"/);
-  assert.match(source, /\[--scope auto\|working-tree\|branch\] \[focus \.\.\.\]/);
-  assert.match(source, /run_in_background:\s*true/);
-  assert.match(source, /command:\s*`node "\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/codex-companion\.mjs" adversarial-review "\$ARGUMENTS"`/);
-  assert.match(source, /description:\s*"Codex adversarial review"/);
-  assert.match(source, /Do not call `BashOutput`/);
-  assert.match(source, /Return the command stdout verbatim, exactly as-is/i);
-  assert.match(source, /git status --short --untracked-files=all/);
-  assert.match(source, /git diff --shortstat/);
-  assert.match(source, /Treat untracked files or directories as reviewable work/i);
-  assert.match(source, /Recommend waiting only when the scoped review is clearly tiny, roughly 1-2 files total/i);
-  assert.match(source, /In every other case, including unclear size, recommend background/i);
-  assert.match(source, /The companion script parses `--wait` and `--background`/i);
-  assert.match(source, /Claude Code's `Bash\(..., run_in_background: true\)` is what actually detaches the run/i);
-  assert.match(source, /When in doubt, run the review/i);
-  assert.match(source, /\(Recommended\)/);
-  assert.match(source, /uses the same review target selection as `\/codex:review`/i);
-  assert.match(source, /supports working-tree review, branch review, and `--base <ref>`/i);
-  assert.match(source, /does not support `--scope staged` or `--scope unstaged`/i);
-  assert.match(source, /can still take extra focus text after the flags/i);
-});
+const publicDocs = [
+  'README.md', 'README.zh-CN.md',
+  'plugins/codex/release/README.md', 'plugins/codex/release/README_CN.md',
+  'plugins/codex/release/NOTES.md',
+  'docs/host-support.md', 'docs/host-support.zh-CN.md',
+  'docs/design/2026-12-03-multi-host-codex-delegation.md',
+];
+for (const file of publicDocs) {
+  test(`${file} documents host approval and conversation preferences consistently`, () => {
+    const doc = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    for (const field of ['gpt-6.2-sol', 'max', 'approvalMode', 'preferences', 'configure', 'pendingDecisions', 'respond']) assert.ok(doc.includes(field), `${file}: ${field}`);
+    assert.doesNotMatch(doc, /native_decision_required|pending native handling|plugin does not approve|不会代同意/);
+  });
+}
 
-test("continue is not exposed as a user-facing command", () => {
-  const commandFiles = fs.readdirSync(path.join(PLUGIN_ROOT, "commands")).sort();
-  assert.deepEqual(commandFiles, [
-    "adversarial-review.md",
-    "cancel.md",
-    "rescue.md",
-    "result.md",
-    "review.md",
-    "setup.md",
-    "status.md",
-    "transfer.md"
-  ]);
-});
-
-test("rescue command absorbs continue semantics", () => {
-  const rescue = read("commands/rescue.md");
-  const agent = read("agents/codex-rescue.md");
-  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
-  const runtimeSkill = read("skills/codex-cli-runtime/SKILL.md");
-
-  assert.match(rescue, /The final user-visible response must be Codex's output verbatim/i);
-  assert.match(rescue, /allowed-tools:\s*Bash\(node:\*\),\s*AskUserQuestion,\s*Agent/);
-  // Regression for #234: `Skill(codex:rescue)` from the main agent recursed
-  // because rescue.md named the routing with ambiguous prose ("Route this
-  // request to the `codex:codex-rescue` subagent") while running under
-  // `context: fork` — forked general-purpose subagents do not expose the
-  // `Agent` tool, so the fork fell back to `Skill` and re-entered this
-  // command. Pin the explicit transport and the inline (no-fork) execution.
-  assert.match(rescue, /subagent_type: "codex:codex-rescue"/);
-  assert.match(rescue, /do not call `Skill\(codex:codex-rescue\)`/i);
-  assert.doesNotMatch(rescue, /^context:\s*fork\b/m);
-  assert.match(rescue, /--background\|--wait/);
-  assert.match(rescue, /--resume\|--fresh/);
-  assert.match(rescue, /--model <model\|spark>/);
-  assert.match(rescue, /--effort <none\|minimal\|low\|medium\|high\|xhigh>/);
-  assert.match(rescue, /task-resume-candidate --json/);
-  assert.match(rescue, /AskUserQuestion/);
-  assert.match(rescue, /Continue current Codex thread/);
-  assert.match(rescue, /Start a new Codex thread/);
-  assert.match(rescue, /run the `codex:codex-rescue` subagent in the background/i);
-  assert.match(rescue, /default to foreground/i);
-  assert.match(rescue, /Do not forward them to `task`/i);
-  assert.match(rescue, /`--model` and `--effort` are runtime-selection flags/i);
-  assert.match(rescue, /Leave `--effort` unset unless the user explicitly asks for a specific reasoning effort/i);
-  assert.match(rescue, /If they ask for `spark`, map it to `gpt-5\.3-codex-spark`/i);
-  assert.match(rescue, /If the request includes `--resume`, do not ask whether to continue/i);
-  assert.match(rescue, /If the request includes `--fresh`, do not ask whether to continue/i);
-  assert.match(rescue, /If the user chooses continue, add `--resume`/i);
-  assert.match(rescue, /If the user chooses a new thread, add `--fresh`/i);
-  assert.match(rescue, /thin forwarder only/i);
-  assert.match(rescue, /Return the Codex companion stdout verbatim to the user/i);
-  assert.match(rescue, /Do not paraphrase, summarize, rewrite, or add commentary before or after it/i);
-  assert.match(rescue, /return that command's stdout as-is/i);
-  assert.match(rescue, /Leave `--resume` and `--fresh` in the forwarded request/i);
-  assert.match(agent, /--resume/);
-  assert.match(agent, /--fresh/);
-  assert.match(agent, /thin forwarding wrapper/i);
-  assert.match(agent, /prefer foreground for a small, clearly bounded rescue request/i);
-  assert.match(agent, /If the user did not explicitly choose `--background` or `--wait` and the task looks complicated, open-ended, multi-step, or likely to keep Codex running for a long time, prefer background execution/i);
-  assert.match(agent, /Use exactly one `Bash` call/i);
-  assert.match(agent, /Do not inspect the repository, read files, grep, monitor progress, poll status, fetch results, cancel jobs, summarize output, or do any follow-up work of your own/i);
-  assert.match(agent, /Do not call `review`, `adversarial-review`, `status`, `result`, or `cancel`/i);
-  assert.match(agent, /Leave `--effort` unset unless the user explicitly requests a specific reasoning effort/i);
-  assert.match(agent, /Leave model unset by default/i);
-  assert.match(agent, /If the user asks for `spark`, map that to `--model gpt-5\.3-codex-spark`/i);
-  assert.match(agent, /If the user asks for a concrete model name such as `gpt-5\.4-mini`, pass it through with `--model`/i);
-  assert.match(agent, /Return the stdout of the `codex-companion` command exactly as-is/i);
-  assert.match(agent, /If the Bash call fails or Codex cannot be invoked, return nothing/i);
-  assert.match(agent, /gpt-5-4-prompting/);
-  assert.match(agent, /only to tighten the user's request into a better Codex prompt/i);
-  assert.match(agent, /Do not use that skill to inspect the repository, reason through the problem yourself, draft a solution, or do any independent work/i);
-  assert.match(runtimeSkill, /only job is to invoke `task` once and return that stdout unchanged/i);
-  assert.match(runtimeSkill, /Do not call `setup`, `review`, `adversarial-review`, `status`, `result`, or `cancel`/i);
-  assert.match(runtimeSkill, /use the `gpt-5-4-prompting` skill to rewrite the user's request into a tighter Codex prompt/i);
-  assert.match(runtimeSkill, /That prompt drafting is the only Claude-side work allowed/i);
-  assert.match(runtimeSkill, /Leave `--effort` unset unless the user explicitly requests a specific effort/i);
-  assert.match(runtimeSkill, /Leave model unset by default/i);
-  assert.match(runtimeSkill, /Map `spark` to `--model gpt-5\.3-codex-spark`/i);
-  assert.match(runtimeSkill, /If the forwarded request includes `--background` or `--wait`, treat that as Claude-side execution control only/i);
-  assert.match(runtimeSkill, /Strip it before calling `task`/i);
-  assert.match(runtimeSkill, /`--effort`: accepted values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`/i);
-  assert.match(runtimeSkill, /Do not inspect the repository, read files, grep, monitor progress, poll status, fetch results, cancel jobs, summarize output, or do any follow-up work of your own/i);
-  assert.match(runtimeSkill, /If the Bash call fails or Codex cannot be invoked, return nothing/i);
-  assert.match(readme, /`codex:codex-rescue` subagent/i);
-  assert.match(readme, /if you do not pass `--model` or `--effort`, Codex chooses its own defaults/i);
-  assert.match(readme, /--model gpt-5\.4-mini --effort medium/i);
-  assert.match(readme, /`spark`, the plugin maps that to `gpt-5\.3-codex-spark`/i);
-  assert.match(readme, /continue a previous Codex task/i);
-  assert.match(readme, /### `\/codex:setup`/);
-  assert.match(readme, /### `\/codex:review`/);
-  assert.match(readme, /### `\/codex:adversarial-review`/);
-  assert.match(readme, /uses the same review target selection as `\/codex:review`/i);
-  assert.match(readme, /--base main challenge whether this was the right caching and retry design/);
-  assert.match(readme, /### `\/codex:rescue`/);
-  assert.match(readme, /### `\/codex:transfer`/);
-  assert.match(readme, /### `\/codex:status`/);
-  assert.match(readme, /### `\/codex:result`/);
-  assert.match(readme, /### `\/codex:cancel`/);
-});
-
-test("transfer, result, and cancel commands are exposed as deterministic runtime entrypoints", () => {
-  const transfer = read("commands/transfer.md");
-  const result = read("commands/result.md");
-  const cancel = read("commands/cancel.md");
-  const resultHandling = read("skills/codex-result-handling/SKILL.md");
-
-  assert.match(transfer, /disable-model-invocation:\s*true/);
-  assert.match(transfer, /codex-companion\.mjs" transfer "\$ARGUMENTS"/);
-  assert.match(transfer, /codex resume <session-id>/);
-  assert.match(result, /disable-model-invocation:\s*true/);
-  assert.match(result, /codex-companion\.mjs" result "\$ARGUMENTS"/);
-  assert.match(cancel, /disable-model-invocation:\s*true/);
-  assert.match(cancel, /codex-companion\.mjs" cancel "\$ARGUMENTS"/);
-  assert.match(resultHandling, /do not turn a failed or incomplete Codex run into a Claude-side implementation attempt/i);
-  assert.match(resultHandling, /if Codex was never successfully invoked, do not generate a substitute answer at all/i);
-});
-
-test("internal docs use task terminology for rescue runs", () => {
-  const runtimeSkill = read("skills/codex-cli-runtime/SKILL.md");
-  const promptingSkill = read("skills/gpt-5-4-prompting/SKILL.md");
-  const promptRecipes = read("skills/gpt-5-4-prompting/references/codex-prompt-recipes.md");
-
-  assert.match(runtimeSkill, /codex-companion\.mjs" task "<raw arguments>"/);
-  assert.match(runtimeSkill, /Use `task` for every rescue request/i);
-  assert.match(runtimeSkill, /task --resume-last/i);
-  assert.match(promptingSkill, /Use `task` when the task is diagnosis/i);
-  assert.match(promptRecipes, /Codex task prompts/i);
-  assert.match(promptRecipes, /Use these as starting templates for Codex task prompts/i);
-  assert.match(promptRecipes, /## Diagnosis/);
-  assert.match(promptRecipes, /## Narrow Fix/);
-});
-
-test("hooks keep session-end cleanup and stop gating enabled", () => {
-  const source = read("hooks/hooks.json");
-  assert.match(source, /SessionStart/);
-  assert.match(source, /SessionEnd/);
-  assert.match(source, /stop-review-gate-hook\.mjs/);
-  assert.match(source, /session-lifecycle-hook\.mjs/);
-});
-
-test("setup command can offer Codex install and still points users to codex login", () => {
-  const setup = read("commands/setup.md");
-  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
-
-  assert.match(setup, /argument-hint:\s*'\[--enable-review-gate\|--disable-review-gate\]'/);
-  assert.match(setup, /AskUserQuestion/);
-  assert.match(setup, /npm install -g @openai\/codex/);
-  assert.match(setup, /codex-companion\.mjs" setup --json \$ARGUMENTS/);
-  assert.match(readme, /!codex login/);
-  assert.match(readme, /offer to install Codex for you/i);
-  assert.match(readme, /\/codex:setup --enable-review-gate/);
-  assert.match(readme, /\/codex:setup --disable-review-gate/);
-});
+for (const file of ['commands/review.md', 'commands/adversarial-review.md', 'commands/result.md', 'commands/status.md', 'skills/codex-result-handling/SKILL.md', 'skills/gpt-5-4-prompting/SKILL.md']) {
+  test(`${file} keeps compatibility instructions on the shared decision workflow`, () => {
+    const doc = read(file);
+    assert.match(doc, /pendingDecisions/);
+    assert.match(doc, /respond/);
+    assert.match(doc, /delegate-to-codex/);
+    assert.doesNotMatch(doc, /native_decision_required|pending native handling|leave defaults unset/i);
+  });
+}

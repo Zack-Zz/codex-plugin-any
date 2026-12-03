@@ -12,7 +12,9 @@ import { resolveStateDir } from "../plugins/codex/scripts/lib/state.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN_ROOT = path.join(ROOT, "plugins", "codex");
-const SCRIPT = path.join(PLUGIN_ROOT, "scripts", "codex-companion.mjs");
+// Historical orchestration adapter: imports test-only handlers and real production libraries.
+// Production command dispatch/Stop contracts are exercised in legacy-routing.test.mjs.
+const SCRIPT = path.join(ROOT, "tests", "fixtures", "legacy-companion.mjs");
 const STOP_HOOK = path.join(PLUGIN_ROOT, "scripts", "stop-review-gate-hook.mjs");
 const SESSION_HOOK = path.join(PLUGIN_ROOT, "scripts", "session-lifecycle-hook.mjs");
 
@@ -211,7 +213,7 @@ test("transfer delegates the current Claude session directly to native import", 
       { type: "custom-title", customTitle: "Native transfer" },
       { type: "user", cwd: repo, message: { role: "user", content: "Initial request" } },
       { type: "assistant", cwd: repo, message: { role: "assistant", content: "Initial answer" } },
-      { type: "user", cwd: repo, message: { role: "user", content: "/codex:transfer" } }
+      { type: "user", cwd: repo, message: { role: "user", content: "/codex-plugin-any:transfer" } }
     ].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
     "utf8"
   );
@@ -240,7 +242,7 @@ test("transfer delegates the current Claude session directly to native import", 
   assert.equal(fakeState.lastExternalAgentImport.sourcePath, canonicalSourcePath);
   assert.deepEqual(
     fakeState.threads[0].visibleMessages.map((message) => message.text),
-    ["Initial request", "Initial answer", "/codex:transfer"]
+    ["Initial request", "Initial answer", "/codex-plugin-any:transfer"]
   );
 });
 
@@ -986,7 +988,7 @@ test("review rejects focus text because it is native-review only", () => {
 
   assert.equal(result.status > 0, true);
   assert.match(result.stderr, /does not support custom focus text/i);
-  assert.match(result.stderr, /\/codex:adversarial-review focus on auth/i);
+  assert.match(result.stderr, /\/codex-plugin-any:adversarial-review focus on auth/i);
 });
 
 test("review rejects staged-only scope because it is native-review only", () => {
@@ -1145,7 +1147,7 @@ test("status shows phases, hints, and the latest finished job", () => {
   assert.match(result.stdout, /Active jobs:/);
   assert.match(result.stdout, /\| Job \| Kind \| Status \| Phase \| Elapsed \| Codex Session ID \| Summary \| Actions \|/);
   assert.match(result.stdout, /\| review-live \| review \| running \| reviewing \| .* \| thr_1 \| Review working tree diff \|/);
-  assert.match(result.stdout, /`\/codex:status review-live`<br>`\/codex:cancel review-live`/);
+  assert.match(result.stdout, /`\/codex-plugin-any:status review-live`<br>`\/codex-plugin-any:cancel review-live`/);
   assert.match(result.stdout, /Live details:/);
   assert.match(result.stdout, /Latest finished:/);
   assert.match(result.stdout, /Progress:/);
@@ -1923,7 +1925,7 @@ test("session end fully cleans up jobs for the ending session", async (t) => {
   assert.equal(otherJob.logFile, otherSessionLog);
 });
 
-test("stop hook runs a stop-time review task and blocks on findings when the review gate is enabled", () => {
+test("stop hook requests a host-aligned review without executing another low-level task", () => {
   const repo = makeTempDir();
   const binDir = makeTempDir();
   const fakeStatePath = path.join(binDir, "fake-codex-state.json");
@@ -1959,14 +1961,12 @@ test("stop hook runs a stop-time review task and blocks on findings when the rev
   assert.equal(blocked.status, 0, blocked.stderr);
   const blockedPayload = JSON.parse(blocked.stdout);
   assert.equal(blockedPayload.decision, "block");
-  assert.match(blockedPayload.reason, /Codex stop-time review found issues that still need fixes/i);
-  assert.match(blockedPayload.reason, /Missing empty-state guard/i);
+  assert.match(blockedPayload.reason, /delegate-to-codex/i);
+  assert.match(blockedPayload.reason, /two alignment rounds/i);
+  assert.match(blockedPayload.reason, /previous Claude turn/i);
 
   const fakeState = JSON.parse(fs.readFileSync(fakeStatePath, "utf8"));
-  assert.match(fakeState.lastTurnStart.prompt, /<task>/i);
-  assert.match(fakeState.lastTurnStart.prompt, /<compact_output_contract>/i);
-  assert.match(fakeState.lastTurnStart.prompt, /Only review the work from the previous Claude turn/i);
-  assert.match(fakeState.lastTurnStart.prompt, /I completed the refactor and updated the retry logic\./);
+  assert.equal(fakeState.lastTurnStart.prompt, "fix the issue");
 
   const status = run("node", [SCRIPT, "status"], {
     cwd: repo,
@@ -1976,7 +1976,7 @@ test("stop hook runs a stop-time review task and blocks on findings when the rev
     }
   });
   assert.equal(status.status, 0, status.stderr);
-  assert.match(status.stdout, /Codex Stop Gate Review/);
+  assert.doesNotMatch(status.stdout, /Codex Stop Gate Review/);
 });
 
 test("stop hook logs running tasks to stderr without blocking when the review gate is disabled", () => {
@@ -2032,11 +2032,11 @@ test("stop hook logs running tasks to stderr without blocking when the review ga
   assert.equal(blocked.status, 0, blocked.stderr);
   assert.equal(blocked.stdout.trim(), "");
   assert.match(blocked.stderr, /Codex task task-live is still running/i);
-  assert.match(blocked.stderr, /\/codex:status/i);
-  assert.match(blocked.stderr, /\/codex:cancel task-live/i);
+  assert.match(blocked.stderr, /read-only/i);
+  assert.doesNotMatch(blocked.stderr, /\/codex-plugin-any:cancel task-live/i);
 });
 
-test("stop hook allows the stop when the review gate is enabled and the stop-time review task is clean", () => {
+test("stop hook does not infer acceptance from a clean legacy reviewer", () => {
   const repo = makeTempDir();
   const binDir = makeTempDir();
   installFakeCodex(binDir, "adversarial-clean");
@@ -2058,10 +2058,11 @@ test("stop hook allows the stop when the review gate is enabled and the stop-tim
   });
 
   assert.equal(allowed.status, 0, allowed.stderr);
-  assert.equal(allowed.stdout.trim(), "");
+  assert.equal(JSON.parse(allowed.stdout).decision, "block");
+  assert.match(JSON.parse(allowed.stdout).reason, /not acceptance/i);
 });
 
-test("stop hook does not block when Codex is unavailable even if the review gate is enabled", () => {
+test("stop hook still hands unavailable Codex review to the host without a fake verdict", () => {
   const repo = makeTempDir();
   initGitRepo(repo);
   fs.writeFileSync(path.join(repo, "README.md"), "hello\n");
@@ -2083,12 +2084,11 @@ test("stop hook does not block when Codex is unavailable even if the review gate
   });
 
   assert.equal(allowed.status, 0, allowed.stderr);
-  assert.equal(allowed.stdout.trim(), "");
-  assert.match(allowed.stderr, /Codex is not set up for the review gate/i);
-  assert.match(allowed.stderr, /Run \/codex:setup/i);
+  assert.equal(JSON.parse(allowed.stdout).decision, "block");
+  assert.match(JSON.parse(allowed.stdout).reason, /review pending and setup requirements/i);
 });
 
-test("stop hook runs the actual task when auth status looks stale", () => {
+test("stop hook does not launch tasks merely because auth status might refresh", () => {
   const repo = makeTempDir();
   const binDir = makeTempDir();
   installFakeCodex(binDir, "refreshable-auth");
@@ -2113,7 +2113,7 @@ test("stop hook runs the actual task when auth status looks stale", () => {
   assert.doesNotMatch(allowed.stderr, /Codex is not set up for the review gate/i);
   const payload = JSON.parse(allowed.stdout);
   assert.equal(payload.decision, "block");
-  assert.match(payload.reason, /Missing empty-state guard/i);
+  assert.match(payload.reason, /delegate-to-codex/i);
 });
 
 test("commands lazily start and reuse one shared app-server after first use", async () => {

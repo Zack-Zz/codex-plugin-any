@@ -1,0 +1,16 @@
+{
+  "codex-plugin-any": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./runtime/host-hook.mjs antigravity",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

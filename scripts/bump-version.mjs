@@ -199,6 +199,17 @@ function main() {
     return;
   }
 
+  const productFile = "plugins/codex/product.json";
+  if (fs.existsSync(path.join(options.root, productFile))) {
+    const version = readJson(options.root, productFile).version;
+    if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-preview\.(0|[1-9]\d*))?$/.test(version)) {
+      throw new Error("Invalid plugin product version.");
+    }
+    if (!options.check) throw new Error("Prepare product.json and bilingual notes with ai-code release prepare-version. See docs/publishing.md.");
+    if (options.version && options.version !== version) throw new Error("Expected product version " + options.version + ", found " + version);
+    console.log("Product version " + version);
+    return;
+  }
   const version = options.version ?? (options.check ? readPackageVersion(options.root) : null);
   if (!version) {
     throw new Error(`Missing version.\n\n${usage()}`);

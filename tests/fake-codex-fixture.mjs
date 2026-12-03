@@ -306,6 +306,10 @@ rl.on("line", (line) => {
         break;
 
       case "thread/start": {
+        if (Object.hasOwn(message.params, "approvalPolicy") || Object.hasOwn(message.params, "approvalsReviewer")) {
+          send({ id: message.id, error: { code: -32602, message: "The plugin must leave approval to native Codex defaults." } });
+          break;
+        }
         if (BEHAVIOR === "auth-run-fails") {
           throw new Error("authentication expired; run codex login");
         }
@@ -341,6 +345,10 @@ rl.on("line", (line) => {
       }
 
       case "thread/resume": {
+        if (Object.hasOwn(message.params, "approvalPolicy") || Object.hasOwn(message.params, "approvalsReviewer")) {
+          send({ id: message.id, error: { code: -32602, message: "The plugin must leave approval to native Codex defaults." } });
+          break;
+        }
         if (requiresExperimental("persistExtendedHistory", message, state) || requiresExperimental("persistFullHistory", message, state)) {
           throw new Error("thread/resume.persistFullHistory requires experimentalApi capability");
         }

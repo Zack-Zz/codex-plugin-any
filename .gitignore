@@ -148,3 +148,8 @@ vite.config.ts.timestamp-*
 
 output/
 plugins/codex/.generated/
+
+# Pinned packaging checkout, temporary releases, and Python verification.
+.packaging-tools/
+__pycache__/
+dist/

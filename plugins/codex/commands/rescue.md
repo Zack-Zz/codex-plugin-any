@@ -1,49 +1,27 @@
 ---
-description: Delegate investigation, an explicit fix request, or follow-up rescue work to the Codex rescue subagent
-argument-hint: "[--background|--wait] [--resume|--fresh] [--model <model|spark>] [--effort <none|minimal|low|medium|high|xhigh>] [what Codex should investigate, solve, or continue]"
-allowed-tools: Bash(node:*), AskUserQuestion, Agent
+description: Coordinate investigation, changes or follow-up Codex work in this conversation
+argument-hint: '[--background|--wait] [--resume|--fresh] [--model <model|spark>] [--effort <none|minimal|low|medium|high|xhigh|max>] [request]'
+allowed-tools: Read, Bash(node:*), AskUserQuestion, Skill
 ---
-
-Invoke the `codex:codex-rescue` subagent via the `Agent` tool (`subagent_type: "codex:codex-rescue"`), forwarding the raw user request as the prompt.
-`codex:codex-rescue` is a subagent, not a skill — do not call `Skill(codex:codex-rescue)` (no such skill) or `Skill(codex:rescue)` (that re-enters this command and hangs the session). The command runs inline so the `Agent` tool stays in scope; forked general-purpose subagents do not expose it.
-The final user-visible response must be Codex's output verbatim.
 
 Raw user request:
 $ARGUMENTS
 
-Execution mode:
+Use `delegate-to-codex` in this original host conversation. This explicit rescue command is an alias for the shared workflow, not a raw forwarding subagent. Do not call `Skill(codex-plugin-any:rescue)` recursively or invoke the old rescue agent to dispatch work.
 
-- If the request includes `--background`, run the `codex:codex-rescue` subagent in the background.
-- If the request includes `--wait`, run the `codex:codex-rescue` subagent in the foreground.
-- If neither flag is present, default to foreground.
-- `--background` and `--wait` are execution flags for Claude Code. Do not forward them to `task`, and do not treat them as part of the natural-language task text.
-- `--model` and `--effort` are runtime-selection flags. Preserve them for the forwarded `task` call, but do not treat them as part of the natural-language task text.
-- If the request includes `--resume`, do not ask whether to continue. The user already chose.
-- If the request includes `--fresh`, do not ask whether to continue. The user already chose.
-- Otherwise, before starting Codex, check for a resumable rescue thread from this Claude session by running:
+- Read the skill and workflow. Select an absolute `file` or `directory` and send the complete task in your own words, including the decisions already made, constraints and expected result: `{"operation":"align","directory":"/absolute/project","requestId":"scope-1","prompt":"Fix finding 3 and verify the two-request example."}`. A `kind`, such as `review`, can describe the business task. Optional `brief.acceptance` adds observable checks, and `brief.paths` narrows the allowed paths relative to the worktree. These file and directory selectors are mutually exclusive. Use a short distinct `requestId` for each mutation (reuse it only for an unchanged retry); ordinary file/directory requests can omit all hash/version digest fields.
+- Both of the two alignment rounds remain mandatory: `align` → `align(question)` → `accept-alignment` → `start/continue`. When access is unspecified, Codex explains whether the task calls for a review, an answer or changes, and names the files involved in the existing read-only goal calibration. Check that understanding against the actual request and correct it when needed. There is no extra plugin permission confirmation for the user. Start or continue the accepted task with its file/directory or `taskId` and a new `requestId`, without repeating `userText`, access mode or an authorization answer. Keep execution and writeback inside the calibrated selection and path limits.
+- Preserve the local Codex model provider, authentication and native approval policy. The original host reviews pending decisions under the shared relay below; ordinary dispatch needs no additional plugin permission confirmation.
+- Preserve `--model` and `--effort` only when explicitly selected. Map `spark` to `gpt-5.3-codex-spark`; otherwise use this conversation's settings (default model `gpt-6.2-sol`, effort `max`). Pass these as runtime selections through the shared skill's supported fields, not as task text. Never silently drop an unsupported selection: surface its validation error before dispatch.
+- Strip `--background` and `--wait` from task text. Honor them as waiting preferences, never alignment waivers; default to foreground without either. A background job still needs a watch in this original conversation and host acceptance after its completion.
+- `--fresh` always starts a new task. `--resume` means continue the owned task in this conversation and directory. Supply an explicit `taskId` when several tasks match; a known `jobId` selects the intended round. Use its result to establish state. Do not guess the repository's latest thread. If no owned task is identified, use `list` to inspect goals or ask for the specific task reference. If both routing flags occur, ask the user to choose. Clear follow-up language can select this conversation's unambiguous task; otherwise ask whether to continue that task or start fresh. Do not ask again when an explicit routing flag already decided.
+- Retain returned taskId/jobId. Read result, compare evidence to every acceptance check, and request `followup` for gaps. The host must assess the evidence, submit `assess(review)`, and then present its assessed answer in the user's language. A failed or interrupted task needs a clear status and any changes already made; never substitute an unexecuted answer or hide the error. A receipt or raw final message does not establish completion.
+- If no request was supplied, ask what to investigate or change. Setup/authentication errors point to `/codex-plugin-any:setup`.
 
-```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-companion.mjs" task-resume-candidate --json
-```
+Before presenting the answer, submit `assess` with the host-authored review (answer and criterion/status/evidence checks) as specified by `delegate-to-codex`. Reply from that assessed answer; after actual delivery call `ack` with `delivery="delivered"` and `deliveredAnswer` equal to the exact answer actually sent. Never acknowledge at dispatch or merely because execution finished.
 
-- If that helper reports `available: true`, use `AskUserQuestion` exactly once to ask whether to continue the current Codex thread or start a new one.
-- The two choices must be:
-  - `Continue current Codex thread`
-  - `Start a new Codex thread`
-- If the user is clearly giving a follow-up instruction such as "continue", "keep going", "resume", "apply the top fix", or "dig deeper", put `Continue current Codex thread (Recommended)` first.
-- Otherwise put `Start a new Codex thread (Recommended)` first.
-- If the user chooses continue, add `--resume` before routing to the subagent.
-- If the user chooses a new thread, add `--fresh` before routing to the subagent.
-- If the helper reports `available: false`, do not ask. Route normally.
+## Pending decisions and settings
 
-Operating rules:
+Follow `delegate-to-codex` for the full owner-bound approval relay. The current host agent reviews each `pendingDecisions` item's `params`, command, paths, impact and original authorization. The same worker process and turn stay waiting. Send `respond` with `requestId`, `taskId`, `jobId`, `expectedTurnId`, `decisionId` and `decision` (`approve`, `decline` or `cancel`), with `answers` or `content` when needed. Set `source: "user"` only for an actual user response. A response is not completion: continue to watch the same job; declining one action can let Codex continue. Never blindly approve, grant permanent permissions or fabricate identity/verification. Ask the user only for missing external information, authority beyond the existing scope, or their chosen user approval mode. Reuse answers already in the conversation.
 
-- The subagent is a thin forwarder only. It should use one `Bash` call to invoke `node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-companion.mjs" task ...` and return that command's stdout as-is.
-- Return the Codex companion stdout verbatim to the user.
-- Do not paraphrase, summarize, rewrite, or add commentary before or after it.
-- Do not ask the subagent to inspect files, monitor progress, poll `/codex:status`, fetch `/codex:result`, call `/codex:cancel`, summarize output, or do follow-up work of its own.
-- Leave `--effort` unset unless the user explicitly asks for a specific reasoning effort.
-- Leave the model unset unless the user explicitly asks for one. If they ask for `spark`, map it to `gpt-5.3-codex-spark`.
-- Leave `--resume` and `--fresh` in the forwarded request. The subagent handles that routing when it builds the `task` command.
-- If the helper reports that Codex is missing or unauthenticated, stop and tell the user to run `/codex:setup`.
-- If the user did not supply a request, ask what Codex should investigate or fix.
+Preserve native approval policy and omit `approvalPolicy` and `approvalsReviewer`; do not change global configuration or create a separate approval model. Default execution uses `gpt-6.2-sol`, effort `max`, and `approvalMode: "host"`. Natural-language requests in this conversation map to `preferences` (query) or `configure` with `requestId` and `preferences: {approvalMode: "host" | "user", model, effort}`. `configure` with `reset: true` restores defaults. These settings affect the next task (new tasks); an explicit task `brief` overrides them. Already bound tasks keep their settings. User mode requires the actual user's answer, then `respond` with `source: "user"`.

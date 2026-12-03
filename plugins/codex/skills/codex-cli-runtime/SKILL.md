@@ -1,43 +1,23 @@
 ---
 name: codex-cli-runtime
-description: Internal helper contract for calling the codex-companion runtime from Claude Code
+description: Compatibility guidance for legacy Claude Codex runtime references
 user-invocable: false
 ---
 
 # Codex Runtime
 
-Use this skill only inside the `codex:codex-rescue` subagent.
+All new Codex work uses `delegate-to-codex` in the original host conversation. Read that skill's workflow and owner-bound marker protocol. Start alignment with a selected absolute `file` or `directory`, a short `requestId` and the complete task in your own words: `{"operation":"align","directory":"/absolute/project","requestId":"scope-1","prompt":"Fix finding 3 and verify the two-request example."}`. An optional `kind`, such as `review`, identifies the business task; optional `brief.acceptance` adds observable checks and `brief.paths` narrows allowed paths relative to the worktree.
 
-Primary helper:
-- `node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-companion.mjs" task "<raw arguments>"`
+Complete two alignment rounds and `accept-alignment` before `start` or `continue`. If access is unspecified, Codex explains the intended review, answer or changes and the files involved during the same read-only goal calibration. The host checks its understanding and corrects gaps; the user does not confirm a plugin permission prompt. Start or continue the accepted task with its path or `taskId` and `requestId`, without repeating `userText`, access mode or authorization confirmation. Preserve the calibrated selection, path limits and writeback boundaries. Retain taskId/jobId, inspect result, use followup for missing evidence and assess(review) only after host acceptance.
 
-Execution rules:
-- The rescue subagent is a forwarder, not an orchestrator. Its only job is to invoke `task` once and return that stdout unchanged.
-- Prefer the helper over hand-rolled `git`, direct Codex CLI strings, or any other Bash activity.
-- Do not call `setup`, `review`, `adversarial-review`, `status`, `result`, or `cancel` from `codex:codex-rescue`.
-- Use `task` for every rescue request, including diagnosis, planning, research, and explicit fix requests.
-- You may use the `gpt-5-4-prompting` skill to rewrite the user's request into a tighter Codex prompt before the single `task` call.
-- That prompt drafting is the only Claude-side work allowed. Do not inspect the repo, solve the task yourself, or add independent analysis outside the forwarded prompt text.
-- Leave `--effort` unset unless the user explicitly requests a specific effort.
-- Leave model unset by default. Add `--model` only when the user explicitly asks for one.
-- Map `spark` to `--model gpt-5.3-codex-spark`.
-- Default to a write-capable Codex run by adding `--write` unless the user explicitly asks for read-only behavior or only wants review, diagnosis, or research without edits.
+The legacy rescue agent is a compatibility notice, not an executor. It must return control to the original host. Do not use old execution, implicit latest-thread resume, detached task workers, direct CLI calls or environment overrides to bypass the shared protocol. Preserve explicit model and effort selections through supported shared runtime fields. Use the installed Codex model provider and authentication; the shared workflow handles pending decisions in the original host conversation.
 
-Command selection:
-- Use exactly one `task` invocation per rescue handoff.
-- If the forwarded request includes `--background` or `--wait`, treat that as Claude-side execution control only. Strip it before calling `task`, and do not treat it as part of the natural-language task text.
-- If the forwarded request includes `--model`, normalize `spark` to `gpt-5.3-codex-spark` and pass it through to `task`.
-- If the forwarded request includes `--effort`, pass it through to `task`.
-- If the forwarded request includes `--resume`, strip that token from the task text and add `--resume-last`.
-- If the forwarded request includes `--fresh`, strip that token from the task text and do not add `--resume-last`.
-- `--resume`: always use `task --resume-last`, even if the request text is ambiguous.
-- `--fresh`: always use a fresh `task` run, even if the request sounds like a follow-up.
-- `--effort`: accepted values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`.
-- `task --resume-last`: internal helper for "keep going", "resume", "apply the top fix", or "dig deeper" after a previous rescue run.
+The companion only retains setup, session import, review-target selection and explicit legacy-ID read-only diagnostics. Diagnostics are evidence for the host to assess; they cannot resume work, cancel an unowned process or establish current acceptance. Surface setup failures and unsupported requests instead of hiding them.
 
-Safety rules:
-- Default to write-capable Codex work in `codex:codex-rescue` unless the user explicitly asks for read-only behavior.
-- Preserve the user's task text as-is apart from stripping routing flags.
-- Do not inspect the repository, read files, grep, monitor progress, poll status, fetch results, cancel jobs, summarize output, or do any follow-up work of your own.
-- Return the stdout of the `task` command exactly as-is.
-- If the Bash call fails or Codex cannot be invoked, return nothing.
+Before presenting the answer, submit `assess` with the host-authored review (answer and criterion/status/evidence checks) as specified by `delegate-to-codex`. Reply from that assessed answer; call `ack` only after actual confirmed delivery, never at dispatch or merely because execution finished.
+
+## Pending decisions and settings
+
+Follow `delegate-to-codex` for the full owner-bound approval relay. The current host agent reviews each `pendingDecisions` item's `params`, command, paths, impact and original authorization. The same worker process and turn stay waiting. Send `respond` with `requestId`, `taskId`, `jobId`, `expectedTurnId`, `decisionId` and `decision` (`approve`, `decline` or `cancel`), with `answers` or `content` when needed. Set `source: "user"` only for an actual user response. A response is not completion: continue to watch the same job; declining one action can let Codex continue. Never blindly approve, grant permanent permissions or fabricate identity/verification. Ask the user only for missing external information, authority beyond the existing scope, or their chosen user approval mode. Reuse answers already in the conversation.
+
+Preserve native approval policy and omit `approvalPolicy` and `approvalsReviewer`; do not change global configuration or create a separate approval model. Default execution uses `gpt-6.2-sol`, effort `max`, and `approvalMode: "host"`. Natural-language requests in this conversation map to `preferences` (query) or `configure` with `requestId` and `preferences: {approvalMode: "host" | "user", model, effort}`. `configure` with `reset: true` restores defaults. These settings affect the next task (new tasks); an explicit task `brief` overrides them. Already bound tasks keep their settings. User mode requires the actual user's answer, then `respond` with `source: "user"`.

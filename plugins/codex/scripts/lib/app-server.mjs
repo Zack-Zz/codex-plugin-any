@@ -3,6 +3,7 @@
  * @typedef {import("./app-server-protocol").AppServerMethod} AppServerMethod
  * @typedef {import("./app-server-protocol").AppServerNotification} AppServerNotification
  * @typedef {import("./app-server-protocol").AppServerNotificationHandler} AppServerNotificationHandler
+ * @typedef {import("./app-server-protocol").AppServerRequestHandler} AppServerRequestHandler
  * @typedef {import("./app-server-protocol").ClientInfo} ClientInfo
  * @typedef {import("./app-server-protocol").CodexAppServerClientOptions} CodexAppServerClientOptions
  * @typedef {import("./app-server-protocol").InitializeCapabilities} InitializeCapabilities
@@ -13,11 +14,11 @@ import process from "node:process";
 import { spawn } from "node:child_process";
 import readline from "node:readline";
 import { parseBrokerEndpoint } from "./broker-endpoint.mjs";
-import { ensureBrokerSession, loadBrokerSession } from "./broker-lifecycle.mjs";
 import { terminateProcessTree } from "./process.mjs";
 
 const PLUGIN_MANIFEST_URL = new URL("../../.claude-plugin/plugin.json", import.meta.url);
-const PLUGIN_MANIFEST = JSON.parse(fs.readFileSync(PLUGIN_MANIFEST_URL, "utf8"));
+const PLUGIN_MANIFEST = fs.existsSync(PLUGIN_MANIFEST_URL)
+  ? JSON.parse(fs.readFileSync(PLUGIN_MANIFEST_URL, "utf8")) : {};
 
 export const BROKER_ENDPOINT_ENV = "CODEX_COMPANION_APP_SERVER_ENDPOINT";
 export const BROKER_BUSY_RPC_CODE = -32001;
@@ -40,6 +41,12 @@ const DEFAULT_CAPABILITIES = {
     "item/reasoning/textDelta"
   ]
 };
+
+const USER_DECISION_METHODS = new Set([
+  "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+  "item/permissions/requestApproval", "item/tool/requestUserInput",
+  "mcpServer/elicitation/request", "applyPatchApproval", "execCommandApproval"
+]);
 
 function buildJsonRpcError(code, message, data) {
   return data === undefined ? { code, message } : { code, message, data };
@@ -65,6 +72,9 @@ class AppServerClientBase {
     this.exitError = null;
     /** @type {AppServerNotificationHandler | null} */
     this.notificationHandler = null;
+    /** @type {AppServerRequestHandler | null} */
+    this.serverRequestHandler = null;
+    this.serverRequests = new Map();
     this.lineBuffer = "";
     this.transport = "unknown";
 
@@ -75,6 +85,11 @@ class AppServerClientBase {
 
   setNotificationHandler(handler) {
     this.notificationHandler = handler;
+  }
+
+  /** @param {AppServerRequestHandler | null} handler */
+  setServerRequestHandler(handler) {
+    this.serverRequestHandler = handler;
   }
 
   /**
@@ -148,12 +163,41 @@ class AppServerClientBase {
       return;
     }
 
+    if (message.method === "serverRequest/resolved") {
+      this.serverRequests.delete(message.params?.requestId);
+    }
     if (message.method && this.notificationHandler) {
       this.notificationHandler(/** @type {AppServerNotification} */ (message));
     }
   }
 
   handleServerRequest(message) {
+    if (this.serverRequestHandler && USER_DECISION_METHODS.has(message.method)) {
+      if (this.serverRequests.has(message.id)) return;
+      const token = {};
+      this.serverRequests.set(message.id, token);
+      const handler = this.serverRequestHandler;
+      // Do not await here: a pending decision must not block notifications or
+      // other requests on the same JSONL connection.
+      void Promise.resolve().then(() => {
+        if (this.closed || this.exitResolved || this.serverRequests.get(message.id) !== token) return;
+        return handler(message);
+      }).then(
+        result => {
+          if (result === undefined) throw new Error("Server request handler returned no result.");
+          return { id: message.id, result };
+        }
+      ).catch(error => ({
+        id: message.id,
+        error: buildJsonRpcError(-32603, error?.message ?? "Server request handler failed.")
+      })).then(response => {
+        if (this.closed || this.exitResolved || this.serverRequests.get(message.id) !== token) return;
+        this.serverRequests.delete(message.id);
+        try { this.sendMessage(response); }
+        catch (error) { this.handleExit(error); }
+      });
+      return;
+    }
     this.sendMessage({
       id: message.id,
       error: buildJsonRpcError(-32601, `Unsupported server request: ${message.method}`)
@@ -167,6 +211,8 @@ class AppServerClientBase {
 
     this.exitResolved = true;
     this.exitError = error ?? null;
+    this.serverRequests.clear();
+    this.serverRequestHandler = null;
 
     for (const pending of this.pending.values()) {
       pending.reject(this.exitError ?? new Error("codex app-server connection closed."));
@@ -178,6 +224,10 @@ class AppServerClientBase {
   sendMessage(_message) {
     throw new Error("sendMessage must be implemented by subclasses.");
   }
+
+  async close() {
+    throw new Error("close must be implemented by subclasses.");
+  }
 }
 
 class SpawnedCodexAppServerClient extends AppServerClientBase {
@@ -187,7 +237,7 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
   }
 
   async initialize() {
-    this.proc = spawn("codex", ["app-server"], {
+    this.proc = spawn("codex", ["app-server", ...(this.options.args ?? [])], {
       cwd: this.cwd,
       env: this.options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -214,7 +264,7 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
           : createProtocolError(
               `codex app-server exited unexpectedly (${signal ? `signal ${signal}` : `exit ${code}`}).${stderr ? `\n${stderr}` : ""}`
             );
-      this.handleExit(detail);
+      this.handleExit(this.exitError ?? detail);
     });
 
     this.readline = readline.createInterface({ input: this.proc.stdout });
@@ -336,6 +386,7 @@ export class CodexAppServerClient {
   static async connect(cwd, options = {}) {
     let brokerEndpoint = null;
     if (!options.disableBroker) {
+      const { ensureBrokerSession, loadBrokerSession } = await import("./broker-lifecycle.mjs");
       brokerEndpoint = options.brokerEndpoint ?? options.env?.[BROKER_ENDPOINT_ENV] ?? process.env[BROKER_ENDPOINT_ENV] ?? null;
       if (!brokerEndpoint && options.reuseExistingBroker) {
         brokerEndpoint = loadBrokerSession(cwd)?.endpoint ?? null;

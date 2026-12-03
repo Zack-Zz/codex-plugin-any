@@ -86,3 +86,12 @@ test("bump-version check mode reports stale metadata", () => {
   assert.match(result.stderr, /plugins\/codex\/\.claude-plugin\/plugin\.json version/);
   assert.match(result.stderr, /\.claude-plugin\/marketplace\.json metadata\.version/);
 });
+
+test("a catalog-based project checks its product version without legacy manifests", () => {
+  const root = makeTempDir();
+  const product = path.join(root, "plugins", "codex", "product.json");
+  writeJson(product, { product_id: "codex-plugin-any", version: "1.0.0" });
+  const result = run("node", [SCRIPT, "--root", root, "--check"], { cwd: ROOT });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /1\.0\.0/);
+});

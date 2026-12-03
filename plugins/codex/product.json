@@ -1,0 +1,213 @@
+{
+  "schema_version": 2,
+  "product_id": "codex-plugin-any",
+  "display_name": "Codex Plugin Any",
+  "version": "1.0.0",
+  "repository": "https://github.com/Zack-Zz/codex-plugin-any",
+  "license": "Apache-2.0",
+  "publisher": {
+    "name": "Zack-Zz",
+    "url": "https://github.com/Zack-Zz"
+  },
+  "hosts": [
+    "claude",
+    "zcode",
+    "antigravity"
+  ],
+  "core_skills": [
+    "delegate-to-codex"
+  ],
+  "resources": [
+    {
+      "source": "LICENSE",
+      "target": "LICENSE",
+      "include": []
+    },
+    {
+      "source": "NOTICE",
+      "target": "NOTICE",
+      "include": []
+    },
+    {
+      "source": "release/README.md",
+      "target": "README.md",
+      "include": []
+    },
+    {
+      "source": "release/README_CN.md",
+      "target": "README_CN.md",
+      "include": []
+    },
+    {
+      "source": "release/toolchain.lock.json",
+      "target": "release/toolchain.lock.json",
+      "include": []
+    },
+    {
+      "source": "skills/delegate-to-codex/references",
+      "target": "skills/delegate-to-codex/references",
+      "include": [
+        "workflow.md"
+      ]
+    },
+    {
+      "source": "runtime",
+      "target": "runtime",
+      "include": [
+        "cli.mjs",
+        "host-context.mjs",
+        "host-hook.mjs",
+        "workflow.mjs"
+      ]
+    },
+    {
+      "source": "runtime/jobs",
+      "target": "runtime/jobs",
+      "include": [
+        "alignment.mjs",
+        "selection.mjs",
+        "decision-inbox.mjs",
+        "engine.mjs",
+        "native-decision.mjs",
+        "preferences.mjs",
+        "store.mjs",
+        "task-prompt.mjs",
+        "worker.mjs"
+      ]
+    },
+    {
+      "source": "runtime/codex",
+      "target": "runtime/codex",
+      "include": [
+        "executor.mjs",
+        "isolation.mjs"
+      ]
+    },
+    {
+      "source": "scripts/lib",
+      "target": "scripts/lib",
+      "include": [
+        "app-server.mjs",
+        "broker-endpoint.mjs",
+        "process.mjs"
+      ]
+    }
+  ],
+  "host_resources": {
+    "claude": [
+      {
+        "source": "hooks/hooks.json",
+        "target": "hooks/hooks.json",
+        "include": []
+      },
+      {
+        "source": "commands",
+        "target": "commands",
+        "include": [
+          "adversarial-review.md",
+          "cancel.md",
+          "rescue.md",
+          "result.md",
+          "review.md",
+          "setup.md",
+          "status.md",
+          "transfer.md"
+        ]
+      },
+      {
+        "source": "agents",
+        "target": "agents",
+        "include": [
+          "codex-rescue.md"
+        ]
+      },
+      {
+        "source": "prompts",
+        "target": "prompts",
+        "include": [
+          "adversarial-review.md",
+          "stop-review-gate.md"
+        ]
+      },
+      {
+        "source": "schemas",
+        "target": "schemas",
+        "include": [
+          "review-output.schema.json"
+        ]
+      },
+      {
+        "source": "scripts",
+        "target": "scripts",
+        "include": [
+          "app-server-broker.mjs",
+          "codex-companion.mjs",
+          "session-lifecycle-hook.mjs",
+          "stop-review-gate-hook.mjs"
+        ]
+      },
+      {
+        "source": "scripts/lib",
+        "target": "scripts/lib",
+        "include": [
+          "args.mjs",
+          "broker-lifecycle.mjs",
+          "claude-session-transfer.mjs",
+          "codex.mjs",
+          "fs.mjs",
+          "git.mjs",
+          "job-control.mjs",
+          "prompts.mjs",
+          "render.mjs",
+          "state.mjs",
+          "tracked-jobs.mjs",
+          "workspace.mjs"
+        ]
+      },
+      {
+        "source": "skills/codex-cli-runtime",
+        "target": "skills/codex-cli-runtime",
+        "include": [
+          "SKILL.md"
+        ]
+      },
+      {
+        "source": "skills/codex-result-handling",
+        "target": "skills/codex-result-handling",
+        "include": [
+          "SKILL.md"
+        ]
+      },
+      {
+        "source": "skills/gpt-5-4-prompting",
+        "target": "skills/gpt-5-4-prompting",
+        "include": [
+          "SKILL.md"
+        ]
+      },
+      {
+        "source": "skills/gpt-5-4-prompting/references",
+        "target": "skills/gpt-5-4-prompting/references",
+        "include": [
+          "codex-prompt-antipatterns.md",
+          "codex-prompt-recipes.md",
+          "prompt-blocks.md"
+        ]
+      }
+    ],
+    "zcode": [
+      {
+        "source": "adapters/zcode/hooks/hooks.json",
+        "target": "hooks/hooks.json",
+        "include": []
+      }
+    ],
+    "antigravity": [
+      {
+        "source": "adapters/antigravity/hooks.json",
+        "target": "hooks.json",
+        "include": []
+      }
+    ]
+  }
+}

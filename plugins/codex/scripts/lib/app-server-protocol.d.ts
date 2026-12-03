@@ -1,11 +1,19 @@
 import type {
+  ApplyPatchApprovalResponse,
   ClientInfo,
   InitializeCapabilities,
   InitializeParams,
   InitializeResponse,
+  ExecCommandApprovalResponse,
+  ServerRequest,
   ServerNotification
 } from "../../.generated/app-server-types/index.js";
 import type {
+  CommandExecutionRequestApprovalResponse,
+  FileChangeRequestApprovalResponse,
+  McpServerElicitationRequestResponse,
+  PermissionsRequestApprovalResponse,
+  ToolRequestUserInputResponse,
   ExternalAgentConfigImportParams,
   ExternalAgentConfigImportResponse,
   ReviewStartParams,
@@ -24,6 +32,12 @@ import type {
   Turn,
   TurnInterruptParams,
   TurnInterruptResponse,
+  TurnSteerParams,
+  TurnSteerResponse,
+  CommandExecParams,
+  CommandExecResponse,
+  ConfigReadParams,
+  ConfigReadResponse,
   TurnStartParams,
   TurnStartResponse,
   UserInput
@@ -48,6 +62,7 @@ export type ThreadStartParams = Omit<RawThreadStartParams, "persistExtendedHisto
 export type ThreadResumeParams = Omit<RawThreadResumeParams, "persistExtendedHistory">;
 
 export interface CodexAppServerClientOptions {
+  args?: string[];
   env?: NodeJS.ProcessEnv;
   clientInfo?: ClientInfo;
   capabilities?: InitializeCapabilities;
@@ -66,6 +81,9 @@ export interface AppServerMethodMap {
   "review/start": { params: ReviewStartParams; result: ReviewStartResponse };
   "turn/start": { params: TurnStartParams; result: TurnStartResponse };
   "turn/interrupt": { params: TurnInterruptParams; result: TurnInterruptResponse };
+  "turn/steer": { params: TurnSteerParams; result: TurnSteerResponse };
+  "command/exec": { params: CommandExecParams; result: CommandExecResponse };
+  "config/read": { params: ConfigReadParams; result: ConfigReadResponse };
 }
 
 export type AppServerMethod = keyof AppServerMethodMap;
@@ -73,3 +91,13 @@ export type AppServerRequestParams<M extends AppServerMethod> = AppServerMethodM
 export type AppServerResponse<M extends AppServerMethod> = AppServerMethodMap[M]["result"];
 export type AppServerNotification = ServerNotification;
 export type AppServerNotificationHandler = (message: AppServerNotification) => void;
+export type AppServerDecisionRequest = Extract<ServerRequest, { method:
+  | "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+  | "item/permissions/requestApproval" | "item/tool/requestUserInput"
+  | "mcpServer/elicitation/request" | "applyPatchApproval" | "execCommandApproval"
+}>;
+export type AppServerDecisionResponse = CommandExecutionRequestApprovalResponse
+  | FileChangeRequestApprovalResponse | PermissionsRequestApprovalResponse
+  | ToolRequestUserInputResponse | McpServerElicitationRequestResponse
+  | ApplyPatchApprovalResponse | ExecCommandApprovalResponse;
+export type AppServerRequestHandler = (message: AppServerDecisionRequest) => Promise<AppServerDecisionResponse>;

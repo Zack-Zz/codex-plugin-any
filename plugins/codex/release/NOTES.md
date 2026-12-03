@@ -1,0 +1,21 @@
+# Release notes / 发布说明
+
+## 1.0.0
+
+### English
+
+- Delegate worktree tasks to local Codex from Claude Code, ZCode and Antigravity through a shared, customizable workflow.
+- Select a file or directory by path. Reviewers can read the original findings alongside later clarifications, retry evidence checks and explain the corrected findings in the host conversation.
+- Describe a complete task with a prompt and selected path. Codex explains the intended review, answer or changes and affected files during two or more internal read-only alignment turns. The host checks that understanding and starts the accepted task without repeated original wording, access mode or a plugin permission confirmation.
+- Keep the same worker and turn waiting for approvals, expose `pendingDecisions` and let the current host review each request and `respond`, then continue watching. Retain native approval policy, conversation ownership and scoped writeback; ask the user only for missing information or authority, or in user approval mode.
+- Default Codex execution to `gpt-6.2-sol` with effort `max` and `approvalMode: "host"`. Natural-language chat settings use `preferences` and `configure` (including reset), apply to new tasks and allow per-task brief overrides without changing global configuration. The host checks each result criterion before delivering its own answer.
+- Route Claude review/rescue/Stop through the same workflow and retain the transcript-import command. Publish stable versions through the shared ai-code marketplace.
+
+### 中文
+
+- 在 Claude Code、ZCode、Antigravity 聊天中委派本机 Codex，通过公共样板和项目工作流调整交接与验收。
+- 指定文件或目录即可复审。宿主能一起查看初审和多轮补查记录，逐项核对、纠正并用自己的语言交付。
+- 用完整任务说明和目标路径派单。Codex 在至少两轮内部只读校准中说明交付审查、答复还是修改及涉及文件。宿主核对理解后直接开始，不需重复原话、访问模式或确认插件权限。
+- 审批期间同一 worker 与 turn 持续等待，通过 `pendingDecisions` 返回请求，由当前宿主逐项核对、`respond` 并继续 watch。保留原生审批策略、会话归属和限定范围写回；仅在缺少信息、需要范围外授权或 user 审批模式下询问用户。
+- Codex 默认使用 `gpt-6.2-sol`、思考强度 `max` 和 `approvalMode: "host"`。聊天中的自然语言设置通过 `preferences`、`configure`（含 reset）处理，只影响新任务，允许单任务 brief 覆盖，不改全局配置。宿主逐项验收、补证并用自己的语言交付。
+- Claude 审查、rescue 与 Stop 审查经过同一公共工作流，保留原生会话导入，正式版本由 ai-code 共享市场登记。

@@ -1,8 +1,7 @@
 {
-  "name": "codex",
-  "version": "1.0.6",
-  "description": "Use Codex from Claude Code to review code or delegate tasks.",
+  "name": "codex-plugin-any",
+  "description": "Delegate to local Codex and review results in the host conversation.",
   "author": {
-    "name": "OpenAI"
+    "name": "Zack-Zz"
   }
 }
