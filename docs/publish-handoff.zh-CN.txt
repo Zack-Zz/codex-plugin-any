@@ -1,0 +1,15 @@
+请构建并正式发布 codex-plugin-any 这个插件，再验证它在共享 ai-code 市场中的条目。Claude Code、ZCode、Antigravity 使用这个插件的同一个版本。
+
+源仓是 /Users/zhouze/Documents/git_projects/codex-plugin-any，中央市场和维护工具在 /Users/zhouze/Documents/git_projects/ai-code。请先阅读两仓 docs/publishing.zh-CN.md、适用的 AGENTS.md 和 ai-code 的项目发布技能。我授权你复审、修复、验证、提交并推送这次发布需要的改动，在 GitHub 触发构建、正式发布和中央市场登记，并跟到终态。先检查两仓未提交内容，保留其他工作。发布范围仅含产品 ID codex-plugin-any。
+
+1. 确定版本。取回完整的源仓历史和标签，查看源仓 GitHub Release 和中央市场当前记录，然后运行
+   python3 /Users/zhouze/Documents/git_projects/ai-code/tooling/plugin_tool.py release version-status --root /Users/zhouze/Documents/git_projects/codex-plugin-any --plugin codex-plugin-any
+   各产品独立计版。首次正式发布用 1.0.0。相对该产品的正式版有发行内容变化时，默认升一个 patch；已有未发候选就沿用。其他插件、测试、CI、包外文档或只改版本号不触发升号。仅有标签或 draft 时核对原标签的冻结输入，复用原版本继续。Release 已公开且内容未变时保留原版本，市场一致就结束，市场未登记就只恢复登记。
+
+2. 验证并交付源码。复审两个项目这次的本地改动，运行各自门禁。源仓执行 npm ci、npm test、npm run build 和 npm run test:native。按 plugins/codex/release/toolchain.lock.json 在临时目录准备干净的 ai-code checkout，用 scripts/check-packages.py --tools <固定工具目录> 构建并核对三个宿主包。版本判断使用更新后的中央工具，制品继续使用既定打包版本。先把中央版本检查和来源登记交付到 ai-code/main，再把源仓发布所需内容交付到其 main。
+
+3. 运行发布。核对源仓 plugin-release、中央 plugin-marketplace 环境和 GitHub App 配置。通知作业需要 MARKETPLACE_APP_ID、MARKETPLACE_APP_PRIVATE_KEY，以及 App 对中央仓的 Actions 写权限。使用已有安全认证；若需要人工审批，给出 GitHub 运行链接和所需操作，凭证只在对应的安全入口配置。需要发布时，在源仓 main 的 release.yml 选择 plugin=codex-plugin-any，先运行 operation=build，成功后运行 operation=publish。保留既有不可变标签和同版附件。
+
+4. 确认市场。跟进源仓通知返回的中央 register-external-release.yml 运行直至完成。通知仅观察 120 秒。失败时先核对 Release、已有中央运行及回执，使用同一 plugin、version、release_id、source_sha、bundle_sha256 重试。各字段从已验证的原 Release 取得。
+
+5. 交付结果。回读公开 Release 附件，运行中央 marketplace check，逐端按产品 ID 核对共享市场条目、版本和安装来源。有原生搜索环境时验证能否搜到，缺少环境时区分清单核验与宿主实测。返回版本、两仓提交、构建 / 发布 / 登记运行和 Release 链接，以及仍待验证的事项。此次任务只涉及发布和市场核验，用户机器上的插件安装和全局宿主配置由用户另行决定。

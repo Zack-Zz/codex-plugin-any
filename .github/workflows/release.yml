@@ -67,6 +67,14 @@ jobs:
           path: trusted
           fetch-depth: 0
           persist-credentials: false
+      # Policy follows central main independently of the frozen packaging tool.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Zack-Zz/ai-code
+          ref: main
+          path: version-policy
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
@@ -86,6 +94,7 @@ jobs:
           DISPATCH_SHA: ${{ github.sha }}
         run: |
           git -C source fetch --no-tags origin main:refs/remotes/origin/main
+          python3 version-policy/.github/scripts/prepare_release.py --root source --plugin "$PLUGIN_ID" --check-version-only --revision "$DISPATCH_SHA"
           python3 trusted/.github/scripts/prepare_release.py --root source --plugin "$PLUGIN_ID" --from-main --revision "$DISPATCH_SHA" --check-source-only
       - name: Test frozen source with read permissions
         working-directory: source
