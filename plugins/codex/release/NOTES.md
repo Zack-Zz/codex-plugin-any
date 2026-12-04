@@ -1,5 +1,17 @@
 # Release notes / 发布说明
 
+## 1.0.3
+
+### English
+
+- New Antigravity delegations can be reopened in the Codex Desktop sidebar under the original project after the delegated turn ends. The original thread keeps its messages and model settings. Its default title starts with the model reported for the latest completed delegated turn.
+- Codex Desktop opens those threads with its built-in read-only profile. Antigravity still runs delegated tools under the selected workspace and network restrictions. No global Codex configuration is required.
+
+### 中文
+
+- 新建的 Antigravity 委派在执行结束后，可从 Codex 桌面侧栏的原项目打开。原线程保留消息和模型设置，默认标题开头显示最近一轮已完成委派实际报告的模型。
+- Codex 桌面使用内置只读权限打开这些线程。Antigravity 委派执行仍遵守选定的工作区范围与联网限制。无需修改全局 Codex 配置。
+
 ## 1.0.2
 
 ### English
