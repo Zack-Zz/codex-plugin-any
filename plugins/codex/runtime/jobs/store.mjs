@@ -10,6 +10,17 @@ export function alive(pid) {
   if (!Number.isInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
 }
+const runnerHeartbeatMaxAgeMs = 10000;
+export function runnerHeartbeatPath(root, taskId, runnerId) {
+  return path.join(root, "tasks", taskId, `runner-${runnerId}.heartbeat`);
+}
+export function liveRunner(root, task) {
+  const runner = task.runner;
+  if (!runner?.id || !alive(runner.pid)) return false;
+  const heartbeat = fs.statSync(runnerHeartbeatPath(root, task.taskId, runner.id), { throwIfNoEntry: false });
+  const lastSeen = heartbeat?.mtimeMs ?? runner.startedAt;
+  return Number.isFinite(lastSeen) && Date.now() - lastSeen < runnerHeartbeatMaxAgeMs;
+}
 export function atomicJson(file, value) {
   const temporary = `${file}.${crypto.randomUUID()}.tmp`;
   const descriptor = fs.openSync(temporary, "wx", 0o600);
@@ -24,6 +35,10 @@ export function initializeStore(root) {
   fs.chmodSync(root, 0o700);
   fs.mkdirSync(path.join(root, "jobs"), { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(root, "tasks"), { recursive: true, mode: 0o700 });
+}
+export function readState(root) {
+  const file = path.join(root, "state.json");
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 1, tasks: {}, requests: {}, writes: {} };
 }
 export async function transact(root, callback) {
   initializeStore(root);
@@ -43,7 +58,7 @@ export async function transact(root, callback) {
     });
     clearTimeout(timeout);
     const file = path.join(root, "state.json");
-    const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 1, tasks: {}, requests: {}, writes: {} };
+    const state = readState(root);
     const result = await callback(state);
     atomicJson(file, state);
     return result;
@@ -66,6 +81,14 @@ export function selectedJob(task, jobId) {
   return job;
 }
 export function receipt(task, job, requestId = null) {
+  const handoff = task.desktopHandoff;
+  let desktopResume = job.desktopResume;
+  if (job.delivery?.outcome === "delivered" && !task.activeJobId) {
+    if (!task.runner && handoff?.jobId === job.jobId) desktopResume = handoff.result;
+    else if (desktopResume?.pending && !alive(task.runner?.pid)) {
+      desktopResume = { ready: false, error: "The task worker stopped without confirming Desktop handoff." };
+    }
+  }
   return { schemaVersion: 1, ok: true, requestId, taskId: task.taskId, jobId: job.jobId,
     threadId: task.threadId ?? null, turnId: job.turnId ?? null, status: job.status,
     outcomeUnknown: job.outcomeUnknown ?? false, resultVersion: job.resultVersion ?? null,
@@ -75,6 +98,6 @@ export function receipt(task, job, requestId = null) {
     pendingDecisions: terminal(job) || job.outcomeUnknown || job.cancellation === "interrupt_requested" ? [] : job.pendingDecisions ?? [],
     assessment: !task.activeJobId && task.jobs.at(-1)?.jobId === job.jobId ? job.assessment ?? null : null,
     workflow: job.workflow, delivery: job.delivery ?? null, error: job.error ?? null,
-    ...(job.desktopResume ? { desktopResume: job.desktopResume } : {}),
+    ...(desktopResume ? { desktopResume } : {}),
     cancellation: job.cancellation ?? null, code: job.error?.code ?? null, recoverable: job.error?.recoverable ?? false };
 }

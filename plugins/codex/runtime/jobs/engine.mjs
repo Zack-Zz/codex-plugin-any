@@ -5,7 +5,8 @@ import net from "node:net";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { alive, atomicJson, digest, jobDirectory, ownedTask, ownerKey, receipt, selectedJob, terminal, transact } from "./store.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { alive, atomicJson, digest, jobDirectory, liveRunner, ownedTask, ownerKey, readState, receipt, selectedJob, terminal, transact } from "./store.mjs";
 import { acceptAlignment, executionRequest, fail, nonempty, normalizeBrief, prepareAlignment, prepareFollowup, readResult, readReviewHistory, recordAssessment, stable, taskFromPrompt } from "./alignment.mjs";
 
 import { matchingTasks, resolveSelectedRequest, selectionOf } from "./selection.mjs";
@@ -69,12 +70,16 @@ function reconcile(task, job, state, context) {
       }
     }
   }
-  if (!terminal(job) && job.workerClaimed && !alive(job.workerPid) && job.dispatchAttempted === false) {
-    job.error = { code: "worker_lost_before_dispatch", message: "Worker stopped before turn dispatch; no turn was started", recoverable: false };
+  const assignedRunnerLost = !job.workerClaimed && job.status === "queued" && job.workerRunnerId &&
+    (task.runner?.id !== job.workerRunnerId || !liveRunner(context.stateRoot, task));
+  if (!terminal(job) && job.dispatchAttempted === false && (assignedRunnerLost || job.workerClaimed && !alive(job.workerPid))) {
+    job.error = { code: "worker_lost_before_dispatch", message: "Worker stopped before turn dispatch; no turn was started", recoverable: job.phase === "execution" };
     const result = { schemaVersion: 1, taskId: task.taskId, jobId: job.jobId, threadId: task.threadId, turnId: null,
       status: "failed", error: job.error, phase: job.phase, brief: job.request.brief, workflow: job.workflow,
       differences: { changes: [], applied: [], conflicts: [] }, completedAt: new Date().toISOString() };
-    atomicJson(path.join(jobDirectory(context, job.jobId), "result.json"), result);
+    const directory = jobDirectory(context, job.jobId);
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    atomicJson(path.join(directory, "result.json"), result);
     job.status = "failed";
     job.resultVersion = digest(result);
     job.completedAt = result.completedAt;
@@ -95,11 +100,18 @@ async function launch(context, taskId, jobId) {
     const task = ownedTask(state, context, taskId);
     const job = selectedJob(task, jobId);
     reconcile(task, job, state, context);
-    if (job.workerClaimed || alive(job.workerPid) || terminal(job)) return;
+    const retainThread = context.hostId === "antigravity";
+    if (job.workerClaimed || terminal(job) || !retainThread && alive(job.workerPid)) return;
+    if (retainThread && liveRunner(context.stateRoot, task)) {
+      job.workerPid = task.runner.pid;
+      job.workerRunnerId = task.runner.id;
+      return;
+    }
+    const runnerId = retainThread ? crypto.randomUUID() : null;
     const directory = jobDirectory(context, jobId);
     const descriptor = path.join(directory, "invocation.json");
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    atomicJson(descriptor, { context, taskId, jobId });
+    atomicJson(descriptor, { context, taskId, jobId, runnerId });
     const log = fs.openSync(path.join(directory, "worker.log"), "a", 0o600);
     try {
       const child = spawn(process.execPath, [fileURLToPath(new URL("./worker.mjs", import.meta.url)), descriptor], {
@@ -109,8 +121,29 @@ async function launch(context, taskId, jobId) {
       child.on("error", () => {});
       child.unref();
       job.workerPid = child.pid ?? null;
+      if (runnerId && child.pid) {
+        task.runner = { id: runnerId, pid: child.pid, startedAt: Date.now() };
+        job.workerRunnerId = runnerId;
+      }
     } finally { fs.closeSync(log); }
   });
+}
+async function waitForDesktopHandoff(context, response) {
+  const deadline = Date.now() + 12000;
+  do {
+    const task = ownedTask(readState(context.stateRoot), context, response.taskId);
+    const job = selectedJob(task, response.jobId);
+    const runnerAvailable = liveRunner(context.stateRoot, task);
+    if (task.activeJobId || !runnerAvailable) {
+      const {desktopResume} = receipt(task, job);
+      if (!task.activeJobId && desktopResume?.pending && !runnerAvailable) {
+        return { ...response, desktopResume: { ready: false, error: "The task worker stopped without confirming Desktop handoff." } };
+      }
+      return { ...response, ...(desktopResume ? { desktopResume } : {}) };
+    }
+    await delay(180);
+  } while (Date.now() < deadline);
+  return response;
 }
 async function control(job, payload) {
   return new Promise((resolve, reject) => {
@@ -264,6 +297,9 @@ async function mutate(request, context, selection, promptBased) {
     }
     if (request.operation === "assess" || request.operation === "ack") {
       recordAssessment(request, task, job, context);
+      if (request.operation === "ack" && request.delivery === "delivered" && task.runner) {
+        task.runner.releaseRequested = true;
+      }
       const result = receipt(task, job, request.requestId);
       state.requests[key] = { sha256, response: result };
       return result;
@@ -297,6 +333,9 @@ async function mutate(request, context, selection, promptBased) {
       state.requests[`${ownerKey(context)}:${request.requestId}`].response = output;
       return output;
     });
+  }
+  if (request.operation === "ack" && request.delivery === "delivered" && context.hostId === "antigravity" && response.desktopResume?.pending) {
+    return waitForDesktopHandoff(context, response);
   }
   return response;
 }

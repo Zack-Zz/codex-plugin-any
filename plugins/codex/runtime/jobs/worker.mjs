@@ -2,12 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
-import { atomicJson, digest, jobDirectory, ownedTask, ownerKey, receipt, selectedJob, terminal, transact } from "./store.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { atomicJson, digest, jobDirectory, ownedTask, ownerKey, readState, receipt, runnerHeartbeatPath, selectedJob, terminal, transact } from "./store.mjs";
 import { normalizePaths, snapshotWorkspace, applyWorkspace } from "../codex/isolation.mjs";
 import { connectExecutor, nativePermissionDefaults, threadParameters } from "../codex/executor.mjs";
 
 import { createDecisionInbox } from "./decision-inbox.mjs";
 import { planOutputSchema, planningReply } from "./task-prompt.mjs";
+import { writerConflict } from "./alignment.mjs";
 
 async function waitForDesktopStep(work, timeoutMessage) {
   let timer;
@@ -33,14 +35,40 @@ async function checkpointDesktopThread(client, threadId, cwd, settingsUpdated) {
   }
 }
 
-export async function runWorker({ context, taskId, jobId }) {
+async function openThread(client, threadId, parameters, onBusy) {
+  if (!threadId) return client.request("thread/start", parameters);
+  for (const wait of [250, 750, 2000, 0]) {
+    try {
+      return await client.request("thread/resume", parameters);
+    } catch (error) {
+      if (!Number.isInteger(error.rpcCode) || !writerConflict(error, threadId)) throw error;
+      if (!wait) throw Object.assign(error, { code: "thread_busy" });
+      await onBusy();
+      await delay(wait);
+    }
+  }
+}
+
+async function closeSession(session) {
+  const client = session.client;
+  session.client = null;
+  session.response = null;
+  if (!client) return;
+  await client.close(5000);
+  if (client.exitError && session.handoff) {
+    session.handoff.result.ready = false;
+    session.handoff.result.error ??= client.exitError.message;
+  }
+}
+
+export async function runWorker({ context, taskId, jobId, runnerId }, session = null) {
   const update = (callback) => transact(context.stateRoot, (state) => {
     const task = ownedTask(state, context, taskId);
     const job = selectedJob(task, jobId);
     return callback(task, job, state);
   });
   const initial = await update((task, job) => {
-    if (job.workerClaimed || terminal(job)) return null;
+    if (runnerId && task.runner?.id !== runnerId || job.workerClaimed || terminal(job)) return null;
     job.workerClaimed = true;
     job.workerPid = process.pid;
     return { task, job };
@@ -90,12 +118,16 @@ export async function runWorker({ context, taskId, jobId }) {
   const supplements = [];
   const completion = new Promise((resolve) => { resolveCompletion = resolve; });
   try {
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     fs.mkdirSync(taskDirectory, { recursive: true, mode: 0o700 });
     if (isolatedCopy) {
       baseline = snapshotWorkspace(context.worktreeRoot, cwd, paths, exactFile);
       atomicJson(path.join(directory, "baseline.json"), baseline);
     }
-    client = await connectExecutor(cwd, taskDirectory, context.hostId);
+    if (session?.client && (session.client.exitResolved || session.model !== job.request.model || session.permissionProfile !== permissionProfile)) {
+      await closeSession(session);
+    }
+    client = session?.client ?? await connectExecutor(cwd, taskDirectory, context.hostId);
     client.setNotificationHandler((message) => {
       fs.appendFileSync(path.join(directory, "events.jsonl"), `${JSON.stringify(message)}\n`, { mode: 0o600 });
       const eventThread = message.params?.threadId;
@@ -142,7 +174,9 @@ export async function runWorker({ context, taskId, jobId }) {
     if (threadId && !permissionProfile && previousPermissionOverride) {
       Object.assign(parameters, await nativePermissionDefaults(client, cwd));
     }
-    const threadResponse = await client.request(threadId ? "thread/resume" : "thread/start", parameters);
+    const threadResponse = session?.response ?? await openThread(client, threadId, parameters, () => update((_task, current) => {
+      if (!current.progress) current.progress = { summary: "Waiting for Codex to release the thread writer.", version: 1, turnId: null, at: new Date().toISOString() };
+    }));
     if (threadId && threadResponse.thread?.id !== threadId) throw Object.assign(new Error("Executor resumed a different thread"), { code: "protocol_mismatch" });
     threadId = threadResponse.thread?.id;
     if (!threadId) throw Object.assign(new Error("Executor returned no thread ID"), { code: "protocol_mismatch" });
@@ -254,8 +288,8 @@ export async function runWorker({ context, taskId, jobId }) {
     await updates;
     if (client.exitError) throw client.exitError;
     // Save the desktop working directory once the turn ends.
-    const desktopResume = desktopThread
-      ? await checkpointDesktopThread(client, threadId, context.worktreeRoot, desktopSettingsUpdated)
+    const desktopResume = desktopThread && job.phase !== "alignment"
+      ? (cwd === context.worktreeRoot ? { ready: true } : await checkpointDesktopThread(client, threadId, context.worktreeRoot, desktopSettingsUpdated))
       : null;
     const differences = isolatedCopy
       ? applyWorkspace(context.worktreeRoot, cwd, baseline, paths, finalTurn.status === "completed" && !cancelling, path.join(directory, "apply-journal.json"), exactFile)
@@ -293,19 +327,30 @@ export async function runWorker({ context, taskId, jobId }) {
         }
       }
     }
-    // Every host can start another round as soon as this job becomes terminal.
-    // Wait for Codex to release its session writer before publishing the result.
-    await client.close(5000);
-    if (desktopResume && client.exitError) {
-      desktopResume.ready = false;
-      desktopResume.error ??= client.exitError.message;
+    if (session) {
+      if (desktopResume) session.handoff = { jobId, result: desktopResume };
+      session.client = client;
+      session.response = threadResponse;
+      session.model = job.request.model;
+      session.permissionProfile = permissionProfile;
+      client.setNotificationHandler(null);
+      client.setServerRequestHandler(null);
+      if (status === "cancelled") await closeSession(session);
+    } else {
+      // A cold continuation can run as soon as we publish the terminal receipt.
+      await client.close(5000);
+      if (desktopResume && client.exitError) {
+        desktopResume.ready = false;
+        desktopResume.error ??= client.exitError.message;
+      }
     }
     client = null;
+    const desktopReceipt = session && desktopThread ? { ready: false, pending: true } : desktopResume;
     const result = { schemaVersion: 1, taskId, jobId, threadId, turnId: activeTurn, status,
       ...reply, evidence, phase: job.phase, brief: job.request.brief,
       ...(emptyAlignment ? { error: { code: "alignment_empty", message: "The alignment turn returned no substantive answer" } } : {}),
       differences, workflow: job.workflow, supplements, decisions: inbox.history, executorError: finalTurn.error ?? null,
-      ...(desktopResume ? { desktopResume } : {}),
+      ...(desktopReceipt ? { desktopResume: desktopReceipt } : {}),
       executionConfiguration: { version: 2, cwd,
         requestedPermissionProfile: permissionProfile ?? null, profileId: threadResponse.activePermissionProfile?.id ?? null,
         requestedModel: job.request.model ?? null, threadModel: threadResponse.model ?? null,
@@ -318,7 +363,7 @@ export async function runWorker({ context, taskId, jobId }) {
     atomicJson(path.join(directory, "result.json"), result);
     await update((task, current, state) => {
       if (desktopTitle) task.desktopTitle = desktopTitle;
-      if (desktopResume) current.desktopResume = desktopResume;
+      if (desktopReceipt) current.desktopResume = desktopReceipt;
       current.pendingDecisions = [];
       current.status = status;
       current.resultVersion = digest(result);
@@ -337,22 +382,26 @@ export async function runWorker({ context, taskId, jobId }) {
     signalTurn(null);
     await updates.catch(() => {});
     if (client) {
-      await client.close(5000);
+      if (session?.client === client) await closeSession(session);
+      else await client.close(5000);
       client = null;
     }
     await update((task, current, state) => {
       if (terminal(current)) return;
       const rejectedBeforeTurn = [-32601, -32602].includes(error.rpcCode) && !activeTurn;
       const unknown = current.dispatchAttempted && !finalTurn && !rejectedBeforeTurn;
-      current.error = { code: unknown ? "outcome_unknown" : error.code ?? "executor_unavailable", message: error.message, recoverable: unknown };
+      const retryable = current.phase === "execution" && current.dispatchAttempted === false && !activeTurn;
+      current.error = { code: unknown ? "outcome_unknown" : error.code ?? "executor_unavailable", message: error.message, recoverable: unknown || retryable };
       current.outcomeUnknown = unknown;
       current.pendingDecisions = [];
       if (!unknown) {
         const result = { schemaVersion: 1, taskId, jobId, threadId, turnId: activeTurn, status: "failed", error: current.error,
+          phase: job.phase, brief: job.request.brief, completedAt: new Date().toISOString(),
           workflow: job.workflow, differences: { changes: [], applied: [], conflicts: [], ...(writable && !isolatedCopy ? { tracked: false } : {}) } };
         atomicJson(path.join(directory, "result.json"), result);
         current.status = "failed";
         current.resultVersion = digest(result);
+        current.completedAt = result.completedAt;
         task.activeJobId = null;
         const key = digest(context.worktreeRoot);
         if (state.writes[key]?.token === current.writeToken) delete state.writes[key];
@@ -367,6 +416,84 @@ export async function runWorker({ context, taskId, jobId }) {
   }
 }
 
+// The state file is replaced atomically. Poll its inode while idle so a retained
+// process neither contends for the writer flock nor rereads unchanged history.
+export async function runTaskWorker({ context, taskId, runnerId }, { idleMs = 600000, pollMs = 250 } = {}) {
+  // The parent starts this process while holding the transaction that publishes
+  // its runner ID. Wait for that commit before inspecting the state file directly.
+  const ownsRunner = await transact(context.stateRoot, state => {
+    const { runner } = ownedTask(state, context, taskId);
+    return runner?.id === runnerId && runner.pid === process.pid;
+  });
+  if (!ownsRunner) return;
+  const heartbeat = runnerHeartbeatPath(context.stateRoot, taskId, runnerId);
+  fs.mkdirSync(path.dirname(heartbeat), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(heartbeat, "", { mode: 0o600, flag: "wx" });
+  const heartbeatTimer = setInterval(() => {
+    const now = new Date();
+    try { fs.utimesSync(heartbeat, now, now); }
+    catch { clearInterval(heartbeatTimer); }
+  }, 2000).unref();
+  const session = {};
+  const statePath = path.join(context.stateRoot, "state.json");
+  let stamp;
+  let task;
+  let completedJobId;
+  let idleSince = Date.now();
+  async function release({ exit = false } = {}) {
+    await closeSession(session);
+    return transact(context.stateRoot, state => {
+      const current = ownedTask(state, context, taskId);
+      if (current.runner?.id !== runnerId) return false;
+      if (session.handoff) current.desktopHandoff = session.handoff;
+      if (!exit && current.activeJobId && current.activeJobId !== completedJobId) {
+        current.runner.releaseRequested = false;
+        return true;
+      }
+      delete current.runner;
+      return false;
+    });
+  }
+  let released = false;
+  try {
+    while (true) {
+      const stat = fs.statSync(statePath, { throwIfNoEntry: false });
+      if (!stat) break;
+      const revision = `${stat.ino}:${stat.mtimeMs}`;
+      if (stamp !== revision) {
+        task = ownedTask(readState(context.stateRoot), context, taskId);
+        stamp = revision;
+      }
+      if (task.runner?.id !== runnerId) break;
+      const jobId = task.activeJobId;
+      if (task.runner.releaseRequested || jobId && jobId === completedJobId || !jobId && Date.now() - idleSince >= idleMs) {
+        if (!await release()) { released = true; break; }
+        idleSince = Date.now();
+        stamp = null;
+      } else if (jobId) {
+        await runWorker({ context, taskId, jobId, runnerId }, session);
+        completedJobId = jobId;
+        idleSince = Date.now();
+        stamp = null;
+      } else {
+        await delay(pollMs);
+      }
+    }
+  } finally {
+    try {
+      if (!released) {
+        if (fs.existsSync(statePath)) await release({ exit: true });
+        else await closeSession(session);
+      }
+    } finally {
+      clearInterval(heartbeatTimer);
+      fs.rmSync(heartbeat, { force: true });
+    }
+  }
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runWorker(JSON.parse(fs.readFileSync(process.argv[2], "utf8"))).catch((error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
+  const invocation = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+  const run = invocation.runnerId ? runTaskWorker : runWorker;
+  run(invocation).catch((error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
 }

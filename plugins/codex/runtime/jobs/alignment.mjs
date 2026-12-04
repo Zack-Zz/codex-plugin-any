@@ -8,6 +8,14 @@ export const fail = (code, message) => { throw Object.assign(new Error(message),
 export const nonempty = (value) => typeof value === "string" && Boolean(value.trim());
 export const stable = (value) => value && typeof value === "object" ? Array.isArray(value) ? value.map(stable) : Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])])) : value;
 export const same = (left, right) => JSON.stringify(stable(left)) === JSON.stringify(stable(right));
+export const writerConflict = (error, threadId) => Boolean(threadId) && error?.message === `thread ${threadId} already has an active writer`;
+
+export function canRetryExecution(task, job) {
+  return job?.phase === "execution" && job.status === "failed" && job.dispatchAttempted === false && !job.turnId &&
+    !job.outcomeUnknown && job.alignmentGeneration === task.alignment?.generation &&
+    (job.error?.recoverable === true || job.error?.code === "worker_lost_before_dispatch" ||
+      job.error?.code === "executor_unavailable" && writerConflict(job.error, task.threadId));
+}
 export function normalizeAccess(access) {
   if (!access || !["read-only", "workspace-write"].includes(access.mode) || Object.keys(access).some(key => !["mode", "paths"].includes(key))) fail("invalid_request", "access requires a supported mode and optional paths");
   return { mode: access.mode, paths: [...new Set(normalizePaths(access.paths))].sort() };
@@ -65,7 +73,8 @@ export function successfulAlignment(context, task, job) {
 }
 export function executionRequest(request, task, workflow) {
   const alignment = task.alignment;
-  if (!alignment?.accepted || alignment.executionJobId || request.alignmentVersion !== alignment.version || alignment.workflowSha256 !== workflow.sha256) fail("alignment_required", "Complete and accept two alignment rounds for this execution");
+  const execution = alignment?.executionJobId && task.jobs.find(job => job.jobId === alignment.executionJobId);
+  if (!alignment?.accepted || alignment.executionJobId && !canRetryExecution(task, execution) || request.alignmentVersion !== alignment.version || alignment.workflowSha256 !== workflow.sha256) fail("alignment_required", "Complete and accept two alignment rounds for this execution");
   const allowed = new Set(["schemaVersion", "operation", "requestId", "taskId", "alignmentVersion", "userText", "prompt", "access", "workflowSha256", "background", "execution", "timeoutMs", "deadlineMs"]);
   if (Object.keys(request).some(key => !allowed.has(key))) fail("alignment_required", "Execution parameters must come from the accepted brief; align again to change them");
   if (request.userText !== undefined && request.userText !== alignment.userText) fail("alignment_required", "userText must match the accepted user request exactly");

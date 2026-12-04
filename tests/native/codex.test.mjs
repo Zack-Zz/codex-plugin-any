@@ -107,6 +107,32 @@ function assertModelRequests(observed, model, effort) {
   }
 }
 
+async function acknowledgeNativeDelivery(context, job, assessment) {
+  const acknowledged = await executeOperation({ operation: "ack", requestId: "native-delivered-" + job.jobId,
+    taskId: job.taskId, jobId: job.jobId, resultVersion: job.resultVersion,
+    delivery: "delivered", assessmentVersion: assessment.assessment.assessmentVersion }, context);
+  assert.equal(acknowledged.delivery?.outcome, "delivered", JSON.stringify(acknowledged));
+  assert.equal(acknowledged.desktopResume?.ready, true, JSON.stringify(acknowledged));
+  const released = await executeOperation({ operation: "result", taskId: job.taskId, jobId: job.jobId }, context);
+  assert.equal(released.desktopResume?.ready, true, JSON.stringify(released));
+  return released;
+}
+
+function stopNativeWorkers(stateRoot) {
+  const stateFile = path.join(stateRoot, "state.json");
+  if (!fs.existsSync(stateFile)) return;
+  const pids = new Set();
+  for (const task of Object.values(JSON.parse(fs.readFileSync(stateFile)).tasks)) {
+    if (task.runner?.pid) pids.add(task.runner.pid);
+    for (const job of task.jobs) {
+      if (!["completed", "failed", "cancelled"].includes(job.status) && job.workerPid) pids.add(job.workerPid);
+    }
+  }
+  for (const pid of pids) {
+    try { process.kill(pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+  }
+}
+
 for (const {selection, isolatedWorkspace} of [{selection:"directory", isolatedWorkspace:false}, {selection:"file", isolatedWorkspace:false}, {selection:"file", isolatedWorkspace:true}]) {
 test("native Codex " + selection + (isolatedWorkspace ? " opt-in copy" : " original worktree") + " inherits native settings and reads a sibling file", async t => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "codex-any-native-")));
@@ -118,14 +144,19 @@ test("native Codex " + selection + (isolatedWorkspace ? " opt-in copy" : " origi
   const outsideSentinel = path.join(dir, "outside-scope.txt");
   fs.writeFileSync(outsideSentinel, "native-sibling-read-evidence");
   const { server, observed } = localProvider({ outsideSentinel, isolatedWorkspace });
-  t.after(() => {
-    if (previousHome === undefined) delete process.env.CODEX_HOME;
-    else process.env.CODEX_HOME = previousHome;
-    if (oldKey === undefined) delete process.env.CPA_FIXTURE_PROVIDER_KEY;
-    else process.env.CPA_FIXTURE_PROVIDER_KEY = oldKey;
-    server.closeAllConnections();
-    server.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+  let pendingDelivery;
+  t.after(async () => {
+    try { await pendingDelivery?.(); }
+    finally {
+      stopNativeWorkers(path.join(dir, "state"));
+      if (previousHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousHome;
+      if (oldKey === undefined) delete process.env.CPA_FIXTURE_PROVIDER_KEY;
+      else process.env.CPA_FIXTURE_PROVIDER_KEY = oldKey;
+      server.closeAllConnections();
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   fs.mkdirSync(home, { mode: 0o700 });
@@ -200,33 +231,38 @@ test("native Codex " + selection + (isolatedWorkspace ? " opt-in copy" : " origi
     review:{answer:"The host verified that only the authorized file was returned.",checks:[{criterion,status:"met",evidence:"The host compared other.txt with its original user change."}]}},ctx);
   assert.equal(assessment.ok,true,JSON.stringify(assessment));
   assert.equal(assessment.delivery,null);
+  if (ctx.hostId === "antigravity") {
+    pendingDelivery = () => acknowledgeNativeDelivery(ctx, evidence, assessment);
+    assert.notEqual(evidence.desktopResume?.ready, true, JSON.stringify(evidence));
+    await pendingDelivery();
+    pendingDelivery = null;
+  }
   assertModelRequests(observed, "gpt-6.2-astra", "high");
   assert.ok(observed.toolOutputs.length > 0, "The actual Codex tool result must return to the provider");
 });
 }
 
 
-test("new Antigravity delegation cold-opens the completed original thread with its actual model", async t => {
+test("Antigravity retains the native writer through challenge and releases the original thread after delivery", async t => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "codex-any-native-approval-")));
   const home = path.join(dir, "native-account");
   const project = path.join(dir, "project");
   const previousHome = process.env.CODEX_HOME;
   const oldKey = process.env.CPA_FIXTURE_PROVIDER_KEY;
   const { server, observed } = localProvider({ approval: true });
-  t.after(() => {
-    if (previousHome === undefined) delete process.env.CODEX_HOME;
-    else process.env.CODEX_HOME = previousHome;
-    if (oldKey === undefined) delete process.env.CPA_FIXTURE_PROVIDER_KEY;
-    else process.env.CPA_FIXTURE_PROVIDER_KEY = oldKey;
-    server.closeAllConnections();
-    server.close();
-    const stateFile = path.join(dir, "state", "state.json");
-    if (fs.existsSync(stateFile)) for (const task of Object.values(JSON.parse(fs.readFileSync(stateFile)).tasks)) {
-      for (const job of task.jobs) if (!["completed", "failed", "cancelled"].includes(job.status) && job.workerPid) {
-        try { process.kill(job.workerPid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
-      }
+  let pendingDelivery;
+  t.after(async () => {
+    try { await pendingDelivery?.(); }
+    finally {
+      stopNativeWorkers(path.join(dir, "state"));
+      if (previousHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousHome;
+      if (oldKey === undefined) delete process.env.CPA_FIXTURE_PROVIDER_KEY;
+      else process.env.CPA_FIXTURE_PROVIDER_KEY = oldKey;
+      server.closeAllConnections();
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
-    fs.rmSync(dir, { recursive: true, force: true });
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   fs.mkdirSync(home, { mode: 0o700 });
@@ -253,30 +289,21 @@ test("new Antigravity delegation cold-opens the completed original thread with i
       acceptance: ["Only allowed.txt contains the approved fixture marker"] } }, context);
   assert.equal(first.status, "completed", JSON.stringify(first));
   assertModelRequests(observed, "gpt-6.2-sol", "medium");
-  // Reproduce a saved profile from the previous installed worker, on the same
-  // real Codex thread. The next job must recover the local native defaults.
-  const legacy = await CodexAppServerClient.connect(project, { disableBroker: true, capabilities: { experimentalApi: true } });
-  let settingsTimer;
-  try {
-    await legacy.request("thread/resume", { threadId: first.threadId, excludeTurns: true });
-    const confirmed = new Promise((resolve, reject) => {
-      settingsTimer = setTimeout(() => reject(new Error("Legacy native profile was not confirmed")), 5000);
-      legacy.setNotificationHandler(message => {
-        if (message.method === "thread/settings/updated" && message.params.threadId === first.threadId &&
-          message.params.threadSettings.activePermissionProfile?.id === ":read-only") resolve();
-      });
-    });
-    await Promise.all([legacy.request("thread/settings/update", { threadId: first.threadId, cwd: project, permissions: ":read-only" }), confirmed]);
-  } finally { clearTimeout(settingsTimer); await legacy.close(); }
-  const stateFile = path.join(context.stateRoot, "state.json");
-  const state = JSON.parse(fs.readFileSync(stateFile));
-  state.tasks[first.taskId].jobs.find(job => job.jobId === first.jobId).desktopResume.profile = ":read-only";
-  delete state.tasks[first.taskId].permissionProfileOverride;
-  fs.writeFileSync(stateFile, JSON.stringify(state));
   const challenge = await executeOperation({ ...shared, operation: "align", requestId: "approval-challenge", jobId: first.jobId,
     questionKind: "challenge", prompt: "NATIVE_ALIGN_CHALLENGE: Must other.txt retain its original bytes?" }, context);
   assert.equal(challenge.status, "completed", JSON.stringify(challenge));
-  assert.equal(challenge.threadId, first.threadId, "Legacy-profile recovery keeps the original thread");
+  assert.equal(challenge.threadId, first.threadId);
+  assert.notEqual(challenge.desktopResume?.ready, true, JSON.stringify(challenge));
+  const preview = await CodexAppServerClient.connect(project, { disableBroker: true });
+  const requestsBeforePreview = observed.requests;
+  try {
+    const visible = await preview.request("thread/read", { threadId: first.threadId, includeTurns: true });
+    assert.equal(visible.thread.id, first.threadId);
+    assert.deepEqual(visible.thread.turns.map(turn => turn.id), [first.turnId, challenge.turnId]);
+    await assert.rejects(preview.request("thread/resume", { threadId: first.threadId, excludeTurns: true }),
+      /already has an active writer/i);
+  } finally { await preview.close(); }
+  assert.equal(observed.requests, requestsBeforePreview, "Previewing and rejecting a competing writer start no model turn");
   assert.equal((await executeOperation({ ...target, operation: "accept-alignment", requestId: "approval-accept", jobId: challenge.jobId,
     assessment: "The host checked the file scope and expected marker." }, context)).ok, true);
   const running = await executeOperation({ ...shared, operation: "start", requestId: "approval-execute", prompt: "NATIVE_EXECUTE: Set allowed.txt to native-approved after native approval." }, context);
@@ -317,7 +344,7 @@ test("new Antigravity delegation cold-opens the completed original thread with i
   assert.equal(done.status, "completed", JSON.stringify(done));
   assert.equal(done.turnId, running.turnId);
   const result = await executeOperation({ ...target, operation: "result", jobId: running.jobId }, context);
-  assert.equal(done.desktopResume?.ready, true, JSON.stringify(done.desktopResume));
+  assert.notEqual(done.desktopResume?.ready, true, JSON.stringify(done.desktopResume));
   assert.equal(result.result.executionConfiguration.effectiveModel, "gpt-6.2-sol");
   assert.equal(result.result.executionConfiguration.isolatedCopy, false);
   assert.equal(result.result.executionConfiguration.cwd, project);
@@ -328,6 +355,15 @@ test("new Antigravity delegation cold-opens the completed original thread with i
   assert.ok(observed.toolOutputs.some(output => JSON.stringify(output).includes("native-approved")),
     "The real Codex command result reached the model provider: " + JSON.stringify(observed.toolOutputs));
   assertModelRequests(observed, "gpt-6.2-sol", "medium");
+  const criterion = "Only allowed.txt contains the approved fixture marker";
+  const assessment = await executeOperation({ ...target, operation: "assess", requestId: "approval-assess", jobId: done.jobId,
+    review: { answer: "The host verified the approved marker and preserved the protected file.",
+      checks: [{ criterion, status: "met", evidence: "allowed.txt is native-approved and other.txt is protected original." }] } }, context);
+  assert.equal(assessment.ok, true, JSON.stringify(assessment));
+  assert.notEqual(assessment.desktopResume?.ready, true, JSON.stringify(assessment));
+  pendingDelivery = () => acknowledgeNativeDelivery(context, done, assessment);
+  await pendingDelivery();
+  pendingDelivery = null;
   const originalRequests = observed.requests;
   await openInFreshClient();
   assert.equal(observed.requests, originalRequests, "Opening the delegated thread starts no model turn");

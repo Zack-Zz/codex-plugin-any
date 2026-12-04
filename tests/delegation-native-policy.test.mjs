@@ -118,6 +118,12 @@ test("a legacy plugin checkpoint uses the current native default on the next del
   const context = { ...base, hostId: "antigravity" };
   const first = await runAligned({ operation: "start", requestId: "legacy", userText: "Inspect the file", timeoutMs: 5000 }, context);
   assert.equal(first.status, "completed", JSON.stringify(first));
+  const selected = { taskId: first.taskId, jobId: first.jobId, resultVersion: first.resultVersion };
+  const assessed = await executeOperation({ operation: "assess", requestId: "legacy-assess", ...selected,
+    review: { answer: "The host confirmed fixture evidence.", checks: first.brief.acceptance.map(criterion => ({ criterion, status: "met", evidence: "The fixture reported evidence." })) } }, context);
+  const delivered = await executeOperation({ operation: "ack", requestId: "legacy-delivered", ...selected,
+    delivery: "delivered", assessmentVersion: assessed.assessment.assessmentVersion }, context);
+  assert.equal(delivered.desktopResume?.ready, true, JSON.stringify(delivered));
   const statePath = path.join(context.stateRoot, "state.json");
   const state = JSON.parse(fs.readFileSync(statePath));
   delete state.tasks[first.taskId].permissionProfileOverride;

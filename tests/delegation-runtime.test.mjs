@@ -4,7 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { executeOperation } from "../plugins/codex/runtime/jobs/engine.mjs";
+import { alive, ownerKey, readState, transact } from "../plugins/codex/runtime/jobs/store.mjs";
+import { runTaskWorker } from "../plugins/codex/runtime/jobs/worker.mjs";
 import { criterion, prepareExecution, runAligned } from "./delegation-alignment-helper.mjs";
 import { installDelegationCodex } from "./delegation-runtime-fixture.mjs";
 import { applyWorkspace, normalizePaths, snapshotWorkspace } from "../plugins/codex/runtime/codex/isolation.mjs";
@@ -62,17 +65,141 @@ test("same thread continuation snapshots workflow and reconfigures each turn", a
   assert.equal(acknowledged.delivery.outcome, "delivered");
 });
 
+test("Antigravity keeps the same App Server from alignment through delivery", async (t) => {
+  const context = { ...fixture(t), hostId: "antigravity" };
+  const job = await runAligned({ operation: "start", requestId: "retain-writer", userText: "Inspect the source", timeoutMs: 5000 }, context);
+  assert.equal(job.status, "completed", JSON.stringify(job));
+  const taskDirectory = path.join(context.stateRoot, "tasks", job.taskId);
+  const turns = JSON.parse(fs.readFileSync(path.join(taskDirectory, "tmp", "fixture.json"))).turnPids;
+  try {
+    assert.equal(Object.keys(turns).length, 3);
+    assert.equal(new Set(Object.values(turns)).size, 1, JSON.stringify(turns));
+    assert.equal(job.desktopResume?.ready, false);
+  } finally {
+    const ref = { taskId: job.taskId, jobId: job.jobId, resultVersion: job.resultVersion };
+    const assessed = await executeOperation({ operation: "assess", requestId: "assess-retained", ...ref,
+      review: { answer: "The host inspected the fixture evidence.", checks: [{ criterion, status: "met", evidence: "The fixture reported evidence." }] } }, context);
+    assert.equal(assessed.ok, true, JSON.stringify(assessed));
+    const ack = await executeOperation({ operation: "ack", requestId: "deliver-retained", ...ref, delivery: "delivered", assessmentVersion: assessed.assessment.assessmentVersion }, context);
+    assert.equal(ack.delivery?.outcome, "delivered", JSON.stringify(ack));
+  }
+  const result = await executeOperation({ operation: "result", taskId: job.taskId, jobId: job.jobId }, context);
+  assert.equal(result.desktopResume?.ready, true, JSON.stringify(result));
+});
+
+test("an idle Antigravity worker releases its server and can resume the same thread", async t => {
+  const context = { ...fixture(t), hostId: "antigravity" };
+  const taskId = "task-idle-fixture";
+  const runnerId = "idle-fixture";
+  let runner;
+  let exited = false;
+  await transact(context.stateRoot, async state => {
+    state.tasks[taskId] = { taskId, owner: ownerKey(context), hostId: context.hostId, conversationId: context.conversationId,
+      worktreeRoot: context.worktreeRoot, threadId: null, activeJobId: null, jobs: [], version: 0,
+      runner: { id: runnerId, pid: process.pid, startedAt: Date.now() } };
+    runner = runTaskWorker({ context, taskId, runnerId }, { idleMs: 1000, pollMs: 10 }).then(() => { exited = true; });
+    await delay(80);
+    assert.equal(exited, false, "The runner must wait for its identity to be committed");
+  });
+  const first = await executeOperation({ operation: "align", taskId, requestId: "idle-first", userText: "Review the project",
+    workflowSha256: context.workflow.sha256, brief: { goal: "Review the project", acceptance: [criterion], access: { mode: "read-only" } } }, context);
+  assert.equal(first.status, "completed", JSON.stringify(first));
+  const ledger = path.join(context.stateRoot, "tasks", taskId, "tmp", "fixture.json");
+  const firstPid = JSON.parse(fs.readFileSync(ledger)).turnPids[first.turnId];
+  assert.ok(alive(firstPid));
+  await runner;
+  assert.equal(alive(firstPid), false);
+  assert.equal(readState(context.stateRoot).tasks[taskId].runner, undefined);
+  await transact(context.stateRoot, state => {
+    state.tasks[taskId].runner = { id: "stale-fixture", pid: process.pid, startedAt: Date.now() - 20000 };
+  });
+  const challenge = await executeOperation({ operation: "align", taskId, jobId: first.jobId, resultVersion: first.resultVersion,
+    requestId: "idle-challenge", question: "What would make the original finding a false positive?" }, context);
+  assert.equal(challenge.status, "completed", JSON.stringify(challenge));
+  assert.equal(challenge.threadId, first.threadId);
+  assert.notEqual(JSON.parse(fs.readFileSync(ledger)).turnPids[challenge.turnId], firstPid);
+});
+
+test("persistent pre-dispatch writer contention preserves alignment and the failed receipt", async t => {
+  const context = fixture(t);
+  const request = await prepareExecution({ operation: "start", requestId: "busy-start", userText: "Review the project", timeoutMs: 9000 }, context);
+  const taskDirectory = path.join(context.stateRoot, "tasks", request.taskId, "tmp");
+  const lock = path.join(taskDirectory, "writer-busy");
+  fs.writeFileSync(lock, "occupied");
+  const failed = await executeOperation(request, context);
+  assert.equal(failed.code, "thread_busy", JSON.stringify(failed));
+  assert.equal(failed.recoverable, true);
+  assert.equal(failed.turnId, null);
+  const replay = await executeOperation(request, context);
+  assert.equal(replay.jobId, failed.jobId);
+  assert.equal(replay.code, "thread_busy");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDirectory, "fixture.json"))).starts, 0);
+  fs.unlinkSync(lock);
+  const retried = await executeOperation({ ...request, requestId: "retry-after-writer-release" }, context);
+  assert.equal(retried.status, "completed", JSON.stringify(retried));
+  assert.equal(retried.alignmentVersion, failed.alignmentVersion);
+  assert.equal(retried.threadId, failed.threadId);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDirectory, "fixture.json"))).starts, 1);
+});
+
+test("an App Server exit before formal dispatch leaves the accepted alignment usable", async t => {
+  const context = fixture(t);
+  const request = await prepareExecution({ operation: "start", requestId: "exit-on-resume", userText: "Review the project", timeoutMs: 5000 }, context);
+  const stop = path.join(context.stateRoot, "tasks", request.taskId, "tmp", "exit-on-resume");
+  fs.writeFileSync(stop, "exit");
+  const failed = await executeOperation(request, context);
+  assert.equal(failed.status, "failed", JSON.stringify(failed));
+  assert.equal(failed.recoverable, true);
+  assert.equal(failed.turnId, null);
+  fs.unlinkSync(stop);
+  const retried = await executeOperation({ ...request, requestId: "restart-after-app-server-exit" }, context);
+  assert.equal(retried.status, "completed", JSON.stringify(retried));
+  assert.equal(retried.alignmentVersion, failed.alignmentVersion);
+  assert.equal(retried.threadId, failed.threadId);
+});
+
+test("loss of the Antigravity runner before it claims a queued execution makes the job retryable", async t => {
+  const context = { ...fixture(t), hostId: "antigravity" };
+  const request = await prepareExecution({ operation: "start", requestId: "lose-idle-runner", userText: "Review the project",
+    access: { mode: "workspace-write", paths: ["user.txt"] }, background: true }, context);
+  const runnerPid = readState(context.stateRoot).tasks[request.taskId].runner.pid;
+  let job;
+  process.kill(runnerPid, "SIGSTOP");
+  try {
+    job = await executeOperation(request, context);
+    assert.equal(job.status, "queued", JSON.stringify(job));
+    assert.equal(readState(context.stateRoot).tasks[job.taskId].jobs.at(-1).workerClaimed, false);
+  } finally {
+    process.kill(runnerPid, "SIGKILL");
+  }
+  const failed = await executeOperation({ operation: "wait", taskId: job.taskId, jobId: job.jobId, timeoutMs: 1200 }, context);
+  assert.equal(failed.status, "failed", JSON.stringify(failed));
+  assert.equal(failed.code, "worker_lost_before_dispatch");
+  assert.equal(failed.recoverable, true);
+  assert.equal(failed.turnId, null);
+  assert.deepEqual(readState(context.stateRoot).writes, {});
+  const retried = await executeOperation({ ...request, background: false, requestId: "retry-lost-idle-runner" }, context);
+  assert.equal(retried.status, "completed", JSON.stringify(retried));
+  assert.equal(retried.alignmentVersion, failed.alignmentVersion);
+  assert.equal(retried.threadId, failed.threadId);
+});
+
 test("Antigravity reports an unavailable desktop handoff without losing completed delegation output", async (t) => {
   const context = { ...fixture(t), hostId: "antigravity" };
   process.env.CPA_FIXTURE_CHECKPOINT_ERROR = "1";
   t.after(() => { delete process.env.CPA_FIXTURE_CHECKPOINT_ERROR; });
-  const alignment = await executeOperation({ operation: "align", requestId: "desktop-checkpoint-failure",
-    prompt: "Review the current file scope", directory: context.worktreeRoot, timeoutMs: 5000 }, context);
-  assert.equal(alignment.status, "completed", JSON.stringify(alignment));
-  assert.equal(alignment.desktopResume?.ready, false);
-  assert.match(alignment.desktopResume.error, /settings are unavailable/);
-  const result = await executeOperation({ operation: "result", taskId: alignment.taskId, jobId: alignment.jobId }, context);
-  assert.ok(result.result.output.length > 0);
+  const job = await runAligned({ operation: "start", requestId: "desktop-checkpoint-failure", userText: "Review the current file scope",
+    isolatedWorkspace: true, access: { mode: "workspace-write", paths: ["user.txt"] }, timeoutMs: 5000 }, context);
+  assert.equal(job.status, "completed", JSON.stringify(job));
+  const ref = { taskId: job.taskId, jobId: job.jobId, resultVersion: job.resultVersion };
+  const assessed = await executeOperation({ operation: "assess", requestId: "assess-checkpoint-failure", ...ref,
+    review: { answer: "The host inspected the fixture evidence.", checks: [{ criterion, status: "met", evidence: "Fixture evidence returned." }] } }, context);
+  const result = await executeOperation({ operation: "ack", requestId: "deliver-checkpoint-failure", ...ref,
+    delivery: "delivered", assessmentVersion: assessed.assessment.assessmentVersion }, context);
+  assert.equal(result.desktopResume?.ready, false);
+  assert.match(result.desktopResume.error, /settings are unavailable/);
+  const stored = await executeOperation({ operation: "result", ...ref }, context);
+  assert.ok(stored.result.output.length > 0);
 });
 
 test("only authorized isolated differences return and existing user edits survive", async (t) => {

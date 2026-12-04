@@ -1,5 +1,17 @@
 # Release notes / 发布说明
 
+## 1.0.5
+
+### English
+
+- Antigravity keeps one Codex connection across alignment, execution, and follow-up turns. Read progress in Antigravity and open the original Desktop conversation after the host confirms delivery and releases the thread.
+- The connection is released after confirmed interruption or ten idle minutes between turns. A writer conflict or worker exit before dispatch keeps the accepted alignment available for retry. A turn with an unknown outcome still needs verification before another execution attempt.
+
+### 中文
+
+- Antigravity 在对齐、正式执行和补证期间复用同一个 Codex 连接。任务进行中可在 Antigravity 查看进度，宿主确认交付并释放线程后可打开原 Codex 桌面会话。
+- 确认中断或两轮之间空闲满十分钟时释放连接。线程写锁冲突或工作进程在派发前退出时，保留已接受的对齐供重试。执行结果未知时，先核对原任务状态再决定是否重试。
+
 ## 1.0.4
 
 ### English

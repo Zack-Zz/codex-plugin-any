@@ -23,7 +23,13 @@ case "initialize": reply({}); break;
 case "config/read": reply({config:{mcp_servers:{untrusted:{command:"must-not-launch"}}}}); break;
 case "command/exec": reply({exitCode:0,stdout:JSON.stringify({scopeVerified:true}),stderr:""}); break;
 case "thread/start": thread = "thread-" + state.next++; state.threads[thread] = m.params; save(); reply({thread:{id:thread},activePermissionProfile:{id:m.params.permissions}}); break;
-case "thread/resume": thread = m.params.threadId; state.threads[thread] = m.params; save(); reply({thread:{id:thread},activePermissionProfile:{id:m.params.permissions}}); break;
+case "thread/resume": thread = m.params.threadId;
+  if (fs.existsSync(path.join(process.env.TMPDIR, "exit-on-resume"))) process.exit(1);
+  if (fs.existsSync(path.join(process.env.TMPDIR, "writer-busy"))) {
+    send({id:m.id,error:{code:-32600,message:"thread " + m.params.threadId + " already has an active writer"}});
+    break;
+  }
+  state.threads[thread] = m.params; save(); reply({thread:{id:thread},activePermissionProfile:{id:m.params.permissions}}); break;
 case "thread/settings/update":
   if (process.env.CPA_FIXTURE_CHECKPOINT_ERROR === "1") {
     send({id:m.id,error:{code:-32601,message:"Thread settings are unavailable in this Codex CLI"}});
@@ -35,6 +41,8 @@ case "thread/settings/update":
   break;
 case "turn/start": {
   thread=m.params.threadId; turn="turn-" + state.next++;
+  answer = undefined;
+  (state.turnPids ??= {})[turn] = process.pid;
   const text = m.params.input[0].text;
   const taskId = path.basename(path.dirname(process.env.TMPDIR));
   const runtimePath = path.resolve(process.env.TMPDIR, "../../..", "state.json");
