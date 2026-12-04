@@ -2,7 +2,7 @@
   "schema_version": 2,
   "product_id": "codex-plugin-any",
   "display_name": "Codex Plugin Any",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "repository": "https://github.com/Zack-Zz/codex-plugin-any",
   "license": "Apache-2.0",
   "publisher": {

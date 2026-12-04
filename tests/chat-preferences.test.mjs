@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { executeOperation } from "../plugins/codex/runtime/jobs/engine.mjs";
 import { installDelegationCodex } from "./delegation-runtime-fixture.mjs";
 
-const defaults = { approvalMode: "host", model: "gpt-6.2-sol", effort: "max" };
+const defaults = { approvalMode: "host" };
 const bin = fs.mkdtempSync(path.join(os.tmpdir(), "chat-preferences-bin-"));
 installDelegationCodex(bin);
 process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
@@ -62,7 +62,7 @@ test("task brief overrides chat defaults and binds later rounds despite chat rec
   await configure(context, "chat", {model: "gpt-6.2-astra", effort: "high", approvalMode: "user"});
   const first = await align(context, "first", {effort: "max"});
   assert.equal(first.status, "completed", JSON.stringify(first));
-  assert.deepEqual(Object.fromEntries(Object.keys(defaults).map(key => [key, first.brief[key]])), {model: "gpt-6.2-astra", effort: "max", approvalMode: "user"});
+  assert.deepEqual(Object.fromEntries(["model", "effort", "approvalMode"].map(key => [key, first.brief[key]])), {model: "gpt-6.2-astra", effort: "max", approvalMode: "user"});
   await configure(context, "changed", {model: "gpt-6.2-sol", effort: "low", approvalMode: "host"});
   const second = await executeOperation({operation: "align", requestId: "challenge", taskId: first.taskId, jobId: first.jobId,
     resultVersion: first.resultVersion, question: "What evidence is needed?", timeoutMs: 5000}, context);
@@ -103,7 +103,33 @@ test("new tasks receive the defaults and reject malformed per-task settings befo
   const first = await align(context, "default-task");
   assert.equal(first.status, "completed", JSON.stringify(first));
   assert.deepEqual(Object.fromEntries(Object.keys(defaults).map(key => [key, first.brief[key]])), defaults);
+  assert.equal(Object.hasOwn(first.brief, "model"), false);
+  assert.equal(Object.hasOwn(first.brief, "effort"), false);
 });
+
+for (const selection of [{}, {effort: "high"}, {model: "explicit-executor"}]) {
+  test("thread start, resume and turn only send selected overrides: " + JSON.stringify(selection), async t => {
+    const context = fixture(t);
+    const first = await align(context, "goal", selection);
+    assert.equal(first.status, "completed", JSON.stringify(first));
+    const ledgerPath = path.join(context.stateRoot, "tasks", first.taskId, "tmp", "fixture.json");
+    function checkSelection() {
+      const ledger = JSON.parse(fs.readFileSync(ledgerPath));
+      const thread = ledger.threads[first.threadId];
+      const turn = ledger.lastAlignmentTurn;
+      assert.equal(Object.hasOwn(thread, "model"), Object.hasOwn(selection, "model"));
+      assert.equal(thread.model, selection.model);
+      assert.equal(Object.hasOwn(turn, "effort"), Object.hasOwn(selection, "effort"));
+      assert.equal(turn.effort, selection.effort);
+    }
+    checkSelection();
+    const second = await executeOperation({operation: "align", requestId: "challenge", taskId: first.taskId,
+      jobId: first.jobId, resultVersion: first.resultVersion, question: "What evidence is needed?", timeoutMs: 15000}, context);
+    assert.equal(second.status, "completed", JSON.stringify(second));
+    assert.equal(second.threadId, first.threadId);
+    checkSelection();
+  });
+}
 
 test("review helper preserves the explicit SOL6.2 MAX model and effort without dispatch", t => {
   const context = fixture(t);
@@ -121,7 +147,7 @@ test("Codex reporting a different thread model surfaces a mismatch before work s
   const original=fs.readFileSync(binary,"utf8");
   fs.writeFileSync(binary,original.replaceAll('thread:{id:thread},activePermissionProfile:', 'thread:{id:thread},model:"different-model",activePermissionProfile:'));
   t.after(()=>fs.writeFileSync(binary,original));
-  const job=await align(context,"bad-model");
+  const job=await align(context,"bad-model",{model:"gpt-6.2-sol"});
   assert.equal(job.status,"failed",JSON.stringify(job));
   assert.equal(job.error.code,"model_mismatch");
   assert.match(job.error.message,/gpt-6\.2-sol.*different-model/);

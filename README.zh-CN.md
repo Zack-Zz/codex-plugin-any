@@ -65,9 +65,9 @@ alignment_rounds: 3
 
 ## 本机 Codex 配置与审批
 
-插件使用本机 Codex CLI 的模型服务与认证。Codex 执行默认使用 **gpt-6.2-sol**，思考强度 **max**。审批默认由当前聊天的宿主 Agent 代办（`approvalMode: "host"`），不会另建审批模型。原生 `approvalPolicy`、`approvalsReviewer` 字段仍完全省略，保留 Codex 原生审批策略，不修改宿主或 Codex 全局配置。
+插件使用本机 Codex CLI 的模型服务与认证。未明确选择时，执行沿用本机 Codex 的模型和思考强度默认设置，原生请求省略 `model` 和 `effort`。审批默认由当前聊天的宿主 Agent 代办（`approvalMode: "host"`），不会另建审批模型。原生 `approvalPolicy`、`approvalsReviewer` 字段仍完全省略，保留 Codex 原生审批策略，不修改宿主或 Codex 全局配置。
 
-可以直接说“这个聊天的审批都问我”“后续用 gpt-6.2-sol、max 思考强度”或“恢复这个聊天的默认设置”。宿主通过 `preferences` 查询，通过 `configure` 携带 requestId 和 `preferences` 修改 `approvalMode`（`"host"` 或 `"user"`）、`model`、`effort`，使用 `reset: true` 恢复默认。设置只影响当前聊天的新任务，单任务的明确 brief 可以覆盖；已有任务保留原设置。
+可以直接说“这个聊天的审批都问我”“后续用 gpt-6.2-sol”“使用 max 思考强度”或“恢复这个聊天的默认设置”。宿主通过 `preferences` 查询，通过 `configure` 携带 requestId 和 `preferences`，只更新明确选择的字段：`approvalMode`（`"host"` 或 `"user"`）、`model`、`effort`。只修改审批方式不会选择模型或强度；只选择模型或强度时，另一个字段沿用本机设置，除非当前聊天已经明确选择过。`reset: true` 清除聊天覆盖，恢复本机 Codex 的模型和强度默认设置，并将审批方式恢复为 host。设置只影响当前聊天的新任务，单任务的明确 brief 只覆盖对应字段；已有任务保留已绑定设置，包括之前的模型和强度选择。
 
 Codex 请求审批时，同一 worker 进程与 turn 保持等待，任务回执返回 `pendingDecisions`。宿主逐项核对参数、命令、路径、影响和你的原有授权，再通过 `respond` 同意、拒绝或取消该次决定。只有缺少信息、需要范围外授权，或你选择了 user 模式时才询问你。已有答复不会重复追问；宿主不得盲批、永久提升权限或伪造身份与认证。一次回应不等于任务完成，宿主继续 watch；拒绝一次操作后，Codex 仍可能换一种方式继续。
 

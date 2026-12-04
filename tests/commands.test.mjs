@@ -169,10 +169,16 @@ for (const file of workflowDocs) {
     assert.match(doc, /permanent.*(?:permission|escalat)|(?:permission|escalat).*permanent/i);
     assert.doesNotMatch(doc, /native_decision_required|pending native handling|never approve.*behalf|leave defaults unset/i);
   });
-  test(`${file} exposes conversation settings with executor defaults and per-task overrides`, () => {
+  test(`${file} inherits local Codex settings and preserves explicit per-field overrides`, () => {
     const doc = read(file);
-    for (const field of ['gpt-6.2-sol', 'max', 'approvalMode', 'host', 'user', 'preferences', 'configure', 'reset', 'brief']) assert.ok(doc.includes(field), `${file}: ${field}`);
+    for (const field of ['approvalMode', 'host', 'user', 'preferences', 'configure', 'reset', 'brief']) assert.ok(doc.includes(field), `${file}: ${field}`);
+    assert.match(doc, /local Codex defaults/i);
+    assert.match(doc, /only.*explicitly.*(?:fields|settings)/i);
+    assert.match(doc, /omit.*(?:model.*effort|effort.*model)/i);
+    assert.match(doc, /only.*model.*effort.*(?:unset|omitted)|only.*effort.*model.*(?:unset|omitted)/i);
+    assert.doesNotMatch(doc, /executor defaults are.*gpt-|default execution uses `gpt-|default model `gpt-/i);
     assert.match(doc, /new task|next task/i);
+    assert.match(doc, /(?:bound|existing).*tasks?.*keep|already bound task/i);
     assert.match(doc, /global.*config/i);
   });
 }
@@ -180,17 +186,27 @@ for (const file of workflowDocs) {
 const publicDocs = [
   'README.md', 'README.zh-CN.md',
   'plugins/codex/release/README.md', 'plugins/codex/release/README_CN.md',
-  'plugins/codex/release/NOTES.md',
   'docs/host-support.md', 'docs/host-support.zh-CN.md',
-  'docs/design/2026-12-03-multi-host-codex-delegation.md',
 ];
 for (const file of publicDocs) {
   test(`${file} documents host approval and conversation preferences consistently`, () => {
     const doc = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    for (const field of ['gpt-6.2-sol', 'max', 'approvalMode', 'preferences', 'configure', 'pendingDecisions', 'respond']) assert.ok(doc.includes(field), `${file}: ${field}`);
+    for (const field of ['approvalMode', 'preferences', 'configure', 'pendingDecisions', 'respond']) assert.ok(doc.includes(field), `${file}: ${field}`);
+    assert.match(doc, /local Codex defaults|本机 Codex.*默认/);
+    assert.match(doc, /only.*explicitly.*fields|只.*明确选择.*字段/i);
+    assert.match(doc, /omit.*model.*effort|省略.*model.*effort/i);
+    assert.match(doc, /reset.*(?:local Codex|本机 Codex)/i);
+    assert.doesNotMatch(doc, /execution defaults to|Default task settings are.*model|执行默认使用|默认任务设置为.*模型/);
     assert.doesNotMatch(doc, /native_decision_required|pending native handling|plugin does not approve|不会代同意/);
   });
 }
+
+test('rescue leaves unselected model and effort fields to local Codex defaults', () => {
+  const doc = read('commands/rescue.md');
+  assert.match(doc, /--model.*--effort.*explicitly selected/i);
+  assert.match(doc, /local Codex defaults/);
+  assert.doesNotMatch(doc, /default model `gpt-/);
+});
 
 for (const file of ['commands/review.md', 'commands/adversarial-review.md', 'commands/result.md', 'commands/status.md', 'skills/codex-result-handling/SKILL.md', 'skills/gpt-5-4-prompting/SKILL.md']) {
   test(`${file} keeps compatibility instructions on the shared decision workflow`, () => {

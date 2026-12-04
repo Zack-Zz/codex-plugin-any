@@ -511,7 +511,7 @@ for (const host of ["claude","zcode","antigravity"]) {
   test(host + " can set chat defaults in a plain folder before delegating",async t => {
     const {dir,invoke}=await fileHostFixture(t,host);
     const initial=invoke({operation:"preferences"},dir);
-    assert.deepEqual(initial.preferences,{approvalMode:"host",model:"gpt-6.2-sol",effort:"max"});
+    assert.deepEqual(initial.preferences,{approvalMode:"host"});
     assert.equal(invoke({operation:"configure",requestId:"manual",preferences:{approvalMode:"user",model:"gpt-6.2-astra",effort:"high"}},dir).ok,true);
     assert.equal(invoke({operation:"preferences"},dir).preferences.approvalMode,"user");
     assert.deepEqual(invoke({operation:"configure",requestId:"reset",reset:true},dir).preferences,initial.preferences);
@@ -527,7 +527,8 @@ for (const host of ["claude","zcode","antigravity"]) {
       .replace('  if(!text.includes("HANG")) timer=', '  send({id:"approval-1",method:"item/commandExecution/requestApproval",params:{threadId:thread,turnId:turn,command:"pwd",cwd:process.cwd()}}); if(false) timer='));
     const send = req => invoke({...req,directory:project});
     const first = send({operation:"align",requestId:"begin",kind:"review",prompt:"Check the current directory."});
-    assert.equal(first.brief.model,"gpt-6.2-sol");
+    assert.equal(Object.hasOwn(first.brief, "model"), false);
+    assert.equal(Object.hasOwn(first.brief, "effort"), false);
     send({operation:"align",requestId:"challenge",question:"What evidence identifies the directory?"});
     send({operation:"accept-alignment",requestId:"accept-task",assessment:"Review scope is clear."});
     const job=send({operation:"start",requestId:"work",background:true});

@@ -30,6 +30,7 @@ case "turn/start": {
   const aligning = text.startsWith("Alignment round");
   const followup = text.startsWith("Evidence follow-up");
   if (aligning || followup) {
+    if (aligning) state.lastAlignmentTurn = m.params;
     state.alignmentTurns = (state.alignmentTurns || 0) + (aligning ? 1 : 0);
     answer = followup ? "Only a serial test ran; there is no overlapping-write assertion."
       : text.startsWith("Alignment round 1") ? "I will inspect findings 2 and 3."

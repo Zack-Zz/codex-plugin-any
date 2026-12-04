@@ -1,5 +1,17 @@
 # Release notes / 发布说明
 
+## 1.0.1
+
+### English
+
+- New tasks from Claude Code, ZCode, and Antigravity inherit the model and reasoning effort configured in local Codex. Specify either setting for a chat or task to override that field. Existing tasks keep their settings and continue on the same Codex thread.
+- On macOS, the Codex sandbox grants read access to the system OpenSSL configuration file used at startup by official Node.js binaries. This fixes the native preflight with Node.js 22.
+
+### 中文
+
+- Claude Code、ZCode 和 Antigravity 派出的新任务默认沿用本机 Codex 的模型与思考强度。可以在聊天或任务中单独指定任一项。已开始的任务保留原设置，并继续使用原 Codex 线程。
+- 在 macOS 上，Codex 沙箱允许读取官方 Node.js 启动所需的系统 OpenSSL 配置文件，修复了 Node.js 22 的原生环境检查。
+
 ## 1.0.0
 
 ### English

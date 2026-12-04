@@ -7,10 +7,21 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { processHook } from "../plugins/codex/runtime/host-context.mjs";
 import { CodexAppServerClient } from "../plugins/codex/scripts/lib/app-server.mjs";
-import { threadParameters } from "../plugins/codex/runtime/codex/executor.mjs";
+import { executionPolicy, threadParameters } from "../plugins/codex/runtime/codex/executor.mjs";
 import { executeOperation } from "../plugins/codex/runtime/jobs/engine.mjs";
 import { runAligned } from "./delegation-alignment-helper.mjs";
 import { installDelegationCodex } from "./delegation-runtime-fixture.mjs";
+
+test("macOS Node can read only the system OpenSSL configuration exception", () => {
+  for (const mode of ["workspace-write", "read-only"]) {
+    const {filesystem} = executionPolicy(mode, "/fixture/project", {CODEX_HOME: "/fixture/codex"}, "/fixture/task");
+    assert.equal(filesystem["/System/Library/OpenSSL/openssl.cnf"], process.platform === "darwin" ? "read" : undefined);
+    for (const directory of ["/System", "/System/Library", "/System/Library/OpenSSL"]) {
+      assert.equal(Object.hasOwn(filesystem, directory), false);
+    }
+    assert.equal(filesystem[":root"], "deny");
+  }
+});
 
 test("thread start and resume parameters omit approval overrides", () => {
   const connected = { env: { PATH: "/bin" }, profileId: "restricted", mcp: {}, toolHome: "/task/home",

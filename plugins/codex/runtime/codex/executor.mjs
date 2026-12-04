@@ -17,6 +17,8 @@ export function executorEnvironment(taskDirectory) {
 export function executionPolicy(mode, cwd, env, taskDirectory) {
   return { filesystem: { ":root": "deny", ":minimal": "read", [cwd]: mode === "read-only" ? "read" : "write",
     "/opt/homebrew": "read", "/usr/local": "read", [process.execPath]: "read",
+    // Official macOS Node binaries load Apple's OpenSSL settings before running any JS.
+    ...(process.platform === "darwin" ? { "/System/Library/OpenSSL/openssl.cnf": "read" } : {}),
     ...Object.fromEntries(mode === "read-only" ? gitReadRoots(cwd).map((root) => [root, "read"]) : []),
     [path.join(taskDirectory, "home")]: "read", [env.CODEX_HOME]: "deny", "/proc": "deny" }, network: { enabled: false } };
 }
@@ -52,7 +54,7 @@ export async function connectExecutor(cwd, taskDirectory, hostId, mode) {
 export function threadParameters(cwd, request, connected, threadId) {
   const { env, profileId, mcp } = connected;
   return { ...(threadId ? { threadId } : { ephemeral: false, serviceName: "codex_plugin_any" }),
-    cwd, runtimeWorkspaceRoots: [cwd], model: request.model ?? null,
+    cwd, runtimeWorkspaceRoots: [cwd], ...(request.model ? { model: request.model } : {}),
     permissions: profileId,
     config: { mcp_servers: mcp, web_search: "disabled", "features.apps": false, "features.plugins": false,
       "features.multi_agent": false, "features.multi_agent_v2": false,

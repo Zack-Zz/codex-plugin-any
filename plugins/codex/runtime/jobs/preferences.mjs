@@ -1,8 +1,8 @@
 import { digest, transact } from "./store.mjs";
 import { fail, stable } from "./alignment.mjs";
 
-export const defaultPreferences = Object.freeze({approvalMode: "host", model: "gpt-6.2-sol", effort: "max"});
-const fields = Object.keys(defaultPreferences);
+export const defaultPreferences = Object.freeze({approvalMode: "host"});
+const fields = ["approvalMode", "model", "effort"];
 const efforts = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
 function conversationKey(context) {

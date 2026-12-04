@@ -93,7 +93,7 @@ function localProvider({ approval = false } = {}) {
   return { server, observed };
 }
 
-function assertModelRequests(observed, model = "gpt-6.2-sol", effort = "max") {
+function assertModelRequests(observed, model, effort) {
   assert.ok(observed.requestDetails.length > 0, "The real Codex client must contact the fixture provider");
   for (const request of observed.requestDetails) {
     assert.equal(request.model, model, JSON.stringify(request));
@@ -102,7 +102,7 @@ function assertModelRequests(observed, model = "gpt-6.2-sol", effort = "max") {
 }
 
 for (const selection of ["directory", "file"]) {
-test("native Codex " + selection + " selection resumes a thread and applies only an authorized file", async t => {
+test("native Codex " + selection + " selection inherits local model settings, resumes a thread and applies only an authorized file", async t => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "codex-any-native-")));
   const home = path.join(dir, "native-account");
   const project = path.join(dir, "project");
@@ -128,7 +128,7 @@ test("native Codex " + selection + " selection resumes a thread and applies only
   process.env.CODEX_HOME = home;
   process.env.CPA_FIXTURE_PROVIDER_KEY = "local-provider-sentinel";
   fs.writeFileSync(path.join(home, "config.toml"), [
-    'model = "gpt-6.2-sol"', 'model_provider = "fixture"', '[model_providers.fixture]',
+    'model = "gpt-6.2-astra"', 'model_reasoning_effort = "high"', 'model_provider = "fixture"', '[model_providers.fixture]',
     'name = "Local fixture"', 'base_url = "http://127.0.0.1:' + server.address().port + '/v1"',
     'wire_api = "responses"', 'requires_openai_auth = false', 'supports_websockets = false',
     'env_key = "CPA_FIXTURE_PROVIDER_KEY"', '[shell_environment_policy.set]', 'CPA_GLOBAL_SHELL_FIXTURE = "must-not-reach-tool"',
@@ -144,6 +144,7 @@ test("native Codex " + selection + " selection resumes a thread and applies only
   const first = await executeOperation({ ...shared, operation:"align", requestId:"native-first",
     prompt:userText, brief:{acceptance:[criterion]} },ctx);
   assert.equal(first.status,"completed",JSON.stringify(first));
+  assertModelRequests(observed, "gpt-6.2-astra", "high");
   const ref = job => ({...target, jobId:job.jobId});
   const output = async job => (await executeOperation({ operation: "result", ...ref(job) }, ctx)).result.output;
   assert.match(await output(first), /edit allowed.txt and other.txt/);
@@ -186,13 +187,13 @@ test("native Codex " + selection + " selection resumes a thread and applies only
     review:{answer:"The host verified that only the authorized file was returned.",checks:[{criterion,status:"met",evidence:"The host compared other.txt with its original user change."}]}},ctx);
   assert.equal(assessment.ok,true,JSON.stringify(assessment));
   assert.equal(assessment.delivery,null);
-  assertModelRequests(observed);
+  assertModelRequests(observed, "gpt-6.2-astra", "high");
   assert.ok(observed.toolOutputs.length > 0, "The actual Codex tool result must return to the provider");
 });
 }
 
 
-test("native Codex command approval waits for the same host and executes only after its one-turn answer", async t => {
+test("native Codex explicit model settings override local defaults while command approval waits for the same host and its one-turn answer", async t => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "codex-any-native-approval-")));
   const home = path.join(dir, "native-account");
   const project = path.join(dir, "project");
@@ -223,7 +224,7 @@ test("native Codex command approval waits for the same host and executes only af
   process.env.CODEX_HOME = home;
   process.env.CPA_FIXTURE_PROVIDER_KEY = "local-provider-sentinel";
   fs.writeFileSync(path.join(home, "config.toml"), [
-    'model = "gpt-6.2-sol"', 'model_provider = "fixture"', 'approval_policy = "on-request"', 'approvals_reviewer = "user"',
+    'model = "gpt-6.2-astra"', 'model_reasoning_effort = "high"', 'model_provider = "fixture"', 'approval_policy = "on-request"', 'approvals_reviewer = "user"',
     '[model_providers.fixture]', 'name = "Local approval fixture"',
     'base_url = "http://127.0.0.1:' + server.address().port + '/v1"',
     'wire_api = "responses"', 'requires_openai_auth = false', 'supports_websockets = false',
@@ -234,8 +235,10 @@ test("native Codex command approval waits for the same host and executes only af
   const target = { file: path.join(project, "allowed.txt") };
   const shared = { ...target, timeoutMs: 30000 };
   const first = await executeOperation({ ...shared, operation: "align", requestId: "approval-align",
-    prompt: "NATIVE_WRITE_FIXTURE. Edit only allowed.txt.", brief: { acceptance: ["Only allowed.txt contains the approved fixture marker"] } }, context);
+    prompt: "NATIVE_WRITE_FIXTURE. Edit only allowed.txt.", brief: { model: "gpt-6.2-sol", effort: "medium",
+      acceptance: ["Only allowed.txt contains the approved fixture marker"] } }, context);
   assert.equal(first.status, "completed", JSON.stringify(first));
+  assertModelRequests(observed, "gpt-6.2-sol", "medium");
   const challenge = await executeOperation({ ...shared, operation: "align", requestId: "approval-challenge", jobId: first.jobId,
     questionKind: "challenge", question: "Must other.txt retain its original bytes?" }, context);
   assert.equal(challenge.status, "completed", JSON.stringify(challenge));
@@ -266,7 +269,7 @@ test("native Codex command approval waits for the same host and executes only af
   assert.equal(fs.readFileSync(path.join(project, "other.txt"), "utf8"), "protected original");
   assert.ok(observed.toolOutputs.some(output => JSON.stringify(output).includes("native-approved")),
     "The real Codex command result reached the model provider: " + JSON.stringify(observed.toolOutputs));
-  assertModelRequests(observed);
+  assertModelRequests(observed, "gpt-6.2-sol", "medium");
   assert.equal((await executeOperation({ operation: "respond", requestId: "approval-stale", taskId: running.taskId,
     jobId: running.jobId, expectedTurnId: running.turnId, decisionId: decision.decisionId, decision: "approve" }, context)).controlAccepted, false);
 });
