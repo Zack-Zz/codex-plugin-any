@@ -57,10 +57,6 @@ export async function runWorker({ context, taskId, jobId }) {
   const events = [];
   const supplements = [];
   const completion = new Promise((resolve) => { resolveCompletion = resolve; });
-  const saveEvent = (message) => {
-    events.push(message);
-    fs.appendFileSync(path.join(directory, "events.jsonl"), `${JSON.stringify(message)}\n`, { mode: 0o600 });
-  };
   try {
     fs.mkdirSync(taskDirectory, { recursive: true, mode: 0o700 });
     baseline = writable ? snapshotWorkspace(context.worktreeRoot, cwd, paths, exactFile) : {};
@@ -69,7 +65,10 @@ export async function runWorker({ context, taskId, jobId }) {
     client = connected.client;
     const scopeEvidence = await verifyExecutorScope(connected, cwd, taskDirectory, job.request.access.mode);
     client.setNotificationHandler((message) => {
-      saveEvent(message);
+      fs.appendFileSync(path.join(directory, "events.jsonl"), `${JSON.stringify(message)}\n`, { mode: 0o600 });
+      // Keep late notifications in the raw log. The first terminal event settles this turn.
+      if (finalTurn) return;
+      events.push(message);
       const eventThread = message.params?.threadId;
       if (eventThread !== threadId) return;
       if (message.method === "serverRequest/resolved") {
@@ -206,8 +205,11 @@ export async function runWorker({ context, taskId, jobId }) {
     await updates;
     if (client.exitError) throw client.exitError;
     const differences = writable
-      ? applyWorkspace(context.worktreeRoot, cwd, baseline, paths, finalTurn.status === "completed", path.join(directory, "apply-journal.json"), exactFile)
+      ? applyWorkspace(context.worktreeRoot, cwd, baseline, paths, finalTurn.status === "completed" && !cancelling, path.join(directory, "apply-journal.json"), exactFile)
       : { changes: [], applied: [], conflicts: [] };
+    if (cancelling && finalTurn.status === "completed" && differences.changes.length) {
+      differences.applyError = { code: "writeback_cancelled", message: "Codex completed during cancellation. Its changes remain in the isolated workspace." };
+    }
     const evidence = events.filter(event => event.method === "item/completed" &&
       event.params?.threadId === threadId && event.params.turnId === activeTurn).map(event => event.params.item);
     const messages = evidence.filter(item => item?.type === "agentMessage");

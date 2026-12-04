@@ -72,7 +72,7 @@ export function receipt(task, job, requestId = null) {
     phase: job.phase ?? null, roundKind: job.roundKind ?? null, brief: job.request?.brief ?? task.alignment?.brief ?? null,
     alignmentVersion: task.alignment?.accepted ? task.alignment.version : null,
     progress: job.progress ?? null,
-    pendingDecisions: terminal(job) || job.outcomeUnknown ? [] : job.pendingDecisions ?? [],
+    pendingDecisions: terminal(job) || job.outcomeUnknown || job.cancellation === "interrupt_requested" ? [] : job.pendingDecisions ?? [],
     assessment: !task.activeJobId && task.jobs.at(-1)?.jobId === job.jobId ? job.assessment ?? null : null,
     workflow: job.workflow, delivery: job.delivery ?? null, error: job.error ?? null,
     cancellation: job.cancellation ?? null, code: job.error?.code ?? null, recoverable: job.error?.recoverable ?? false };

@@ -5,10 +5,12 @@
 ### English
 
 - Added a plugin icon showing the conversation, Codex terminal, and host review. All three installers include the same image. The ZCode marketplace entry, Antigravity logo, Claude directory metadata, and plugin READMEs reference it.
+- Cancelling a write keeps its edits in the isolated workspace when Codex finishes during cancellation. A late completion can no longer override a confirmed interruption.
 
 ### 中文
 
 - 新增插件图标，用对话气泡、Codex 终端和验收勾表示派单、执行与验收。三个宿主的安装包内均包含同一张图标，ZCode 市场条目、Antigravity 插件标志、Claude 目录元数据及插件说明均已引用。
+- 取消写任务时，如果 Codex 恰好完成，修改会保留在隔离目录。已确认中断的任务也会忽略后到的完成通知，保护原工作区。
 
 ## 1.0.1
 

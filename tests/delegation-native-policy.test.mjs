@@ -36,7 +36,7 @@ test("thread start and resume parameters omit approval overrides", () => {
   }
 });
 
-function setup(t, requestMethod) {
+function setup(t, requestMethod, { interruptStatuses } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "delegation-native-policy-")));
   const worktreeRoot = path.join(root, "worktree");
   const bin = path.join(root, "bin");
@@ -82,6 +82,10 @@ if (typeof m.id === "string" && m.id.startsWith("native-decision-")) {
   return;
 }`);
     source = source.replace('if(!text.includes("HANG")) timer=', 'decisionCommand = text.includes("WRITE") ? "printf accepted > allowed.txt" : "cat allowed.txt"; nextDecision(); if(false) timer=');
+  }
+  if (interruptStatuses) {
+    source = source.replace('reply({}); done("interrupted"); break;',
+      `reply({}); setTimeout(() => { for (const status of ${JSON.stringify(interruptStatuses)}) { answer = status; done(status); } }, 150); break;`);
   }
   fs.writeFileSync(script, source);
   const oldPath = process.env.PATH;
@@ -243,6 +247,38 @@ for (const operation of ["respond", "cancel"]) {
     const state = JSON.parse(fs.readFileSync(path.join(context.stateRoot, "state.json")));
     assert.deepEqual(state.writes, {});
     assert.equal(state.tasks[a.taskId].activeJobId, null);
+  });
+}
+
+for (const [scenario, interruptStatuses, expectedStatus] of [
+  ["conflicting terminal events", ["interrupted", "completed"], "cancelled"],
+  ["natural completion during cancellation", ["completed"], "failed"],
+]) {
+  test("a cancelled write preserves the worktree on " + scenario, async t => {
+    const { context } = setup(t, "item/commandExecution/requestApproval", { interruptStatuses });
+    const job = await runAligned({ operation: "start", requestId: "start-write", userText: "WRITE allowed.txt",
+      access: {mode: "workspace-write", paths: ["allowed.txt"]}, background: true }, context);
+    const active = await pending(context, job);
+    const cancelled = await executeOperation({ operation: "cancel", requestId: "cancel-write",
+      ...ref(active), expectedTurnId: active.turnId }, context);
+    assert.equal(cancelled.controlAccepted, true);
+    assert.deepEqual(cancelled.pendingDecisions, []);
+    const done = await executeOperation({ operation: "wait", ...ref(active), timeoutMs: 5000 }, context);
+    assert.equal(done.status, expectedStatus);
+    assert.deepEqual(done.pendingDecisions, []);
+    const { result } = await executeOperation({operation: "result", ...ref(active)}, context);
+    assert.deepEqual(result.differences.applied, []);
+    assert.equal(fs.readFileSync(path.join(context.worktreeRoot, "allowed.txt"), "utf8"), "original");
+    if (expectedStatus === "cancelled") {
+      assert.equal(done.cancellation, "confirmed_interrupted");
+      assert.ok(!result.evidence.some(item => item.text === "completed"));
+      const events = fs.readFileSync(result.rawEventsRef, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      const terminalEvents = events.filter(event => event.method === "turn/completed" && event.params.turn.id === active.turnId);
+      assert.deepEqual(terminalEvents.slice(0, 2).map(event => event.params.turn.status), interruptStatuses);
+    } else {
+      assert.equal(done.code, "writeback_cancelled");
+      assert.notEqual(done.cancellation, "confirmed_interrupted");
+    }
   });
 }
 

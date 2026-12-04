@@ -144,7 +144,7 @@ test("prototype-like names are returned safely and metadata aliases remain prote
 
 test("steer and interrupt target the active original connection and deduplicate", async (t) => {
   const context = fixture(t);
-  const job = await runAligned({ operation: "start", requestId: "slow", userText: "SLOW", access: { mode: "read-only" }, background: true }, context);
+  const job = await runAligned({ operation: "start", requestId: "steer-and-cancel", userText: "HANG", access: { mode: "read-only" }, background: true }, context);
   let running;
   for (let i = 0; i < 100; i++) {
     running = await executeOperation({ operation: "status", taskId: job.taskId, jobId: job.jobId }, context);
