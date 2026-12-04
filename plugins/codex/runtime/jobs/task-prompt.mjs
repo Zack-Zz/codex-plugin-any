@@ -3,9 +3,9 @@ export const planOutputSchema = {
   type: "object",
   additionalProperties: false,
   properties: {
-    answer: {type: "string", description: "Your substantive answer to the host, in the language of the task."},
-    deliverable: {type: "string", enum: ["review", "answer", "changes"], description: "The user's requested outcome. A review, diagnosis or proposed patch without applying it does not change files."},
-    paths: {type: "array", items: {type: "string"}, description: "For changes, name the worktree-relative paths the task asks you to modify. Use an empty array for a report, or when the whole selected scope was requested."}
+    answer: {type: "string"},
+    deliverable: {type: "string", enum: ["review", "answer", "changes"]},
+    paths: {type: "array", items: {type: "string"}}
   },
   required: ["answer", "deliverable", "paths"]
 };

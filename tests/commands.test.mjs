@@ -143,7 +143,11 @@ for (const file of ['commands/review.md', 'commands/adversarial-review.md', 'com
     assert.match(doc, /kind/);
     assert.match(doc, /brief/);
     assert.match(doc, /start.*continue/);
-    assert.match(doc, /without repeating.*(?:userText|original instruction).*access/i);
+    assert.match(doc, /(?:top-level|host-authored).*`prompt`|top-level `prompt`/i);
+    assert.match(doc, /(?:sent|sends).*verbatim/i);
+    assert.match(doc, /original worktree/i);
+    assert.match(doc, /isolatedWorkspace/);
+    assert.match(doc, /permissionProfile/);
     assert.doesNotMatch(doc, /preserve exact `?userText|write.*requires.*original user's authoriz|only use workspace-write.*explicitly authorized|read-only investigation is the default unless/i);
   });
 }

@@ -7,32 +7,18 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { processHook } from "../plugins/codex/runtime/host-context.mjs";
 import { CodexAppServerClient } from "../plugins/codex/scripts/lib/app-server.mjs";
-import { executionPolicy, threadParameters } from "../plugins/codex/runtime/codex/executor.mjs";
+import { threadParameters } from "../plugins/codex/runtime/codex/executor.mjs";
 import { executeOperation } from "../plugins/codex/runtime/jobs/engine.mjs";
 import { runAligned } from "./delegation-alignment-helper.mjs";
 import { installDelegationCodex } from "./delegation-runtime-fixture.mjs";
 
-test("macOS Node can read only the system OpenSSL configuration exception", () => {
-  for (const mode of ["workspace-write", "read-only"]) {
-    const {filesystem} = executionPolicy(mode, "/fixture/project", {CODEX_HOME: "/fixture/codex"}, "/fixture/task");
-    assert.equal(filesystem["/System/Library/OpenSSL/openssl.cnf"], process.platform === "darwin" ? "read" : undefined);
-    for (const directory of ["/System", "/System/Library", "/System/Library/OpenSSL"]) {
-      assert.equal(Object.hasOwn(filesystem, directory), false);
-    }
-    assert.equal(filesystem[":root"], "deny");
-  }
-});
-
-test("thread start and resume parameters omit approval overrides", () => {
-  const connected = { env: { PATH: "/bin" }, profileId: "restricted", mcp: {}, toolHome: "/task/home",
-    approvalPolicy: "never", approvalsReviewer: "user" };
+test("thread start and resume pass through a named Codex profile only when selected", () => {
   for (const threadId of [undefined, "existing-thread"]) {
-    const parameters = threadParameters("/selection", { approvalPolicy: "never", approvalsReviewer: "user" }, connected, threadId);
-    assert.equal(Object.hasOwn(parameters, "approvalPolicy"), false);
-    assert.equal(Object.hasOwn(parameters, "approvalsReviewer"), false);
-    assert.equal(Object.hasOwn(parameters.config, "approval_policy"), false);
-    assert.equal(Object.hasOwn(parameters.config, "approvals_reviewer"), false);
-    assert.equal(parameters.permissions, "restricted");
+    const identity = threadId ? {threadId} : {ephemeral: false, serviceName: "codex_plugin_any"};
+    assert.deepEqual(threadParameters("/selection", { approvalPolicy: "never", approvalsReviewer: "user" }, threadId),
+      {...identity, cwd: "/selection"});
+    assert.deepEqual(threadParameters("/selection", { brief: { permissionProfile: ":read-only" } }, threadId),
+      {...identity, cwd: "/selection", permissions: ":read-only"});
   }
 });
 
@@ -45,6 +31,8 @@ function setup(t, requestMethod, { interruptStatuses } = {}) {
   installDelegationCodex(bin);
   const script = path.join(bin, "codex");
   let source = fs.readFileSync(script, "utf8").replace('config:{mcp_servers:', 'config:{approval_policy:"never",approvals_reviewer:"user",mcp_servers:')
+    .replaceAll('id:m.params.permissions', 'id:m.params.permissions ?? (m.method === "thread/resume" ? ":read-only" : ":workspace")')
+    .replaceAll('thread:{id:thread},activePermissionProfile:', 'thread:{id:thread},model:m.params.model === "unavailable-model" ? "different-model" : m.params.model,activePermissionProfile:')
     .replace('const m = JSON.parse(line); if (!m.id) return;', 'const m = JSON.parse(line); state.rpc = [...(state.rpc || []), {method:m.method,params:m.params}]; save(); if (!m.id) return;');
   if (requestMethod) {
     const methods = Array.isArray(requestMethod) ? requestMethod : [requestMethod];
@@ -107,9 +95,99 @@ if (typeof m.id === "string" && m.id.startsWith("native-decision-")) {
     workflow: { sha256: "fixture", defaultText: "Preserve edits", projectText: "", source: "fixture" } } };
 }
 
+test("the default execution uses the original worktree, native permissions, and exact host prompt", async t => {
+  const { context } = setup(t);
+  const prompt = "Inspect the selected file first.\nUse the existing checkout.";
+  const job = await runAligned({ operation: "start", requestId: "native-defaults", userText: "Inspect the file",
+    access: { mode: "workspace-write", paths: ["allowed.txt"] }, prompt, timeoutMs: 5000 }, context);
+  assert.equal(job.status, "completed", JSON.stringify(job));
+  const ledger = ledgerFor(context, job);
+  for (const { method, params } of ledger.rpc.filter(call => ["thread/start", "thread/resume", "turn/start"].includes(call.method))) {
+    assert.equal(params.cwd, context.worktreeRoot, method);
+    for (const field of ["permissions", "sandbox", "sandboxPolicy", "runtimeWorkspaceRoots", "approvalPolicy", "approvalsReviewer"]) {
+      assert.equal(Object.hasOwn(params, field), false, `${method} ${field}`);
+    }
+  }
+  assert.equal(ledger.rpc.some(call => call.method === "command/exec"), false);
+  assert.equal(ledger.lastTurn.input[0].text, prompt);
+  assert.equal(fs.existsSync(path.join(context.stateRoot, "tasks", job.taskId, "workspace")), false);
+});
+
+test("a legacy plugin checkpoint uses the current native default on the next delegation", async t => {
+  const base = setup(t).context;
+  const context = { ...base, hostId: "antigravity" };
+  const first = await runAligned({ operation: "start", requestId: "legacy", userText: "Inspect the file", timeoutMs: 5000 }, context);
+  assert.equal(first.status, "completed", JSON.stringify(first));
+  const statePath = path.join(context.stateRoot, "state.json");
+  const state = JSON.parse(fs.readFileSync(statePath));
+  delete state.tasks[first.taskId].permissionProfileOverride;
+  state.tasks[first.taskId].jobs.at(-1).desktopResume = { ready: true, profile: ":read-only" };
+  fs.writeFileSync(statePath, JSON.stringify(state));
+  const next = await runAligned({ operation: "continue", requestId: "migrated", taskId: first.taskId,
+    userText: "Review details", timeoutMs: 5000 }, context);
+  assert.equal(next.status, "completed", JSON.stringify(next));
+  assert.equal(next.threadId, first.threadId);
+  const calls = ledgerFor(context, next).rpc;
+  const probe = calls.findIndex(call => call.method === "thread/start" && call.params.ephemeral === true);
+  assert.ok(probe >= 0);
+  assert.deepEqual(calls[probe].params, { cwd: context.worktreeRoot, ephemeral: true });
+  const resumed = calls.slice(probe + 1).find(call => call.method === "thread/resume");
+  assert.equal(resumed.params.threadId, first.threadId);
+  assert.equal(resumed.params.permissions, ":workspace");
+  assert.equal(calls.filter(call => call.method === "thread/start" && call.params.ephemeral === true).length, 1);
+});
+
+test("dropping an explicit profile during new alignment restores the native default", async t => {
+  const { context } = setup(t);
+  const first = await runAligned({ operation: "start", requestId: "selected", userText: "Review the original file", timeoutMs: 5000 },
+    context, { permissionProfile: ":read-only" });
+  assert.equal(first.status, "completed", JSON.stringify(first));
+  const selected = ledgerFor(context, first).rpc.filter(call => call.method === "turn/start");
+  assert.ok(selected.length > 0 && selected.every(call => call.params.permissions === ":read-only"));
+  const next = await runAligned({ operation: "continue", requestId: "local-default", taskId: first.taskId,
+    userText: "Review the latest state", timeoutMs: 5000 }, context);
+  assert.equal(next.status, "completed", JSON.stringify(next));
+  const calls = ledgerFor(context, next).rpc;
+  const probe = calls.findIndex(call => call.method === "thread/start" && call.params.ephemeral === true);
+  assert.ok(probe >= 0);
+  const resumed = calls.slice(probe + 1).find(call => call.method === "thread/resume");
+  assert.equal(resumed.params.permissions, ":workspace");
+  assert.equal(calls.filter(call => call.method === "turn/start").at(-1).params.permissions, undefined);
+});
+
+test("a mismatched model on resume preserves the record of a selected permission profile", async t => {
+  const { context } = setup(t);
+  const first = await runAligned({ operation: "start", requestId: "default", userText: "Inspect the file", timeoutMs: 5000 }, context);
+  assert.equal(first.status, "completed", JSON.stringify(first));
+  const failed = await executeOperation({ operation: "align", requestId: "failed-profile", taskId: first.taskId,
+    workflowSha256: context.workflow.sha256, prompt: "Check how to review the new state.",
+    brief: { goal: "Review the new state", acceptance: ["Identify the changes"], model: "unavailable-model", permissionProfile: ":read-only" } }, context);
+  assert.equal(failed.status, "failed", JSON.stringify(failed));
+  assert.equal(failed.code, "model_mismatch");
+  assert.equal(failed.turnId, null);
+  const state = JSON.parse(fs.readFileSync(path.join(context.stateRoot, "state.json")));
+  assert.equal(state.tasks[first.taskId].permissionProfileOverride, ":read-only");
+});
+
+test("steer sends the host's prompt verbatim to the current turn", async t => {
+  const { context } = setup(t);
+  const job = await runAligned({ operation: "start", requestId: "active-prompt", userText: "Review finding 3",
+    prompt: "Only review finding 3", background: true }, context);
+  const active = await executeOperation({ operation: "wait", ...ref(job), afterProgressVersion: 0, timeoutMs: 5000 }, context);
+  assert.equal(active.status, "running", JSON.stringify(active));
+  assert.ok(active.turnId);
+  const prompt = "  Test against concurrent requests.\nThen explain what the evidence establishes.  ";
+  const steered = await executeOperation({ operation: "steer", requestId: "clarify", ...ref(active), expectedTurnId: active.turnId, prompt }, context);
+  assert.equal(steered.controlAccepted, true, JSON.stringify(steered));
+  const actual = ledgerFor(context, job).rpc.find(call => call.method === "turn/steer");
+  assert.equal(actual.params.input[0].text, prompt);
+  assert.equal((await executeOperation({ operation: "wait", ...ref(active), timeoutMs: 5000 }, context)).status, "completed");
+});
+
 test("all execution RPCs omit approval fields and retain isolated writeback restrictions", async t => {
   const { context } = setup(t);
-  const job = await runAligned({ operation: "start", requestId: "inherited", userText: "WRITE allowed.txt", access: { mode: "workspace-write", paths: ["allowed.txt"] }, timeoutMs: 5000 }, context);
+  const job = await runAligned({ operation: "start", requestId: "inherited", userText: "WRITE allowed.txt", isolatedWorkspace: true,
+    access: { mode: "workspace-write", paths: ["allowed.txt"] }, timeoutMs: 5000 }, context);
   assert.equal(job.status, "completed", JSON.stringify(job));
   const taskDirectory = path.join(context.stateRoot, "tasks", job.taskId);
   const ledger = JSON.parse(fs.readFileSync(path.join(taskDirectory, "tmp", "fixture.json")));
@@ -123,9 +201,7 @@ test("all execution RPCs omit approval fields and retain isolated writeback rest
       assert.equal(Object.hasOwn(params.config ?? {}, "approvals_reviewer"), false, method);
     }
   }
-  assert.equal(ledger.rpc.filter(call => call.method === "config/read").length,
-    ledger.rpc.filter(call => ["thread/start", "thread/resume"].includes(call.method)).length,
-    "Only the existing config read for MCP isolation is needed per connection");
+  assert.equal(ledger.rpc.some(call => call.method === "config/read"), false);
   assert.equal(fs.readFileSync(path.join(context.worktreeRoot, "allowed.txt"), "utf8"), "codex edit\n");
   assert.equal(fs.existsSync(path.join(context.worktreeRoot, "outside.txt")), false);
 });
@@ -151,7 +227,7 @@ for (const method of approvalMethods) {
   test(`native ${method} stays pending until the original host responds once`, async t => {
     const { context } = setup(t, method);
     const job = await runAligned({ operation: "start", requestId: "native-decision", userText: "WRITE allowed.txt",
-      access: { mode: "workspace-write", paths: ["allowed.txt"] }, timeoutMs: 5000 }, context);
+      access: { mode: "workspace-write", paths: ["allowed.txt"] }, isolatedWorkspace: true, timeoutMs: 5000 }, context);
     assert.equal(job.status, "running", JSON.stringify(job));
     const waiting = await pending(context, job);
     const decision = waiting.pendingDecisions[0];
@@ -233,7 +309,7 @@ for (const operation of ["respond", "cancel"]) {
   test(`${operation} can cancel a pending turn and reject a stale approval`, async t => {
     const { context } = setup(t, "item/commandExecution/requestApproval");
     const first = await runAligned({ operation: "start", requestId: "cancel-" + operation, userText: "WRITE allowed.txt",
-      access: { mode: "workspace-write", paths: ["allowed.txt"] }, background: true }, context);
+      access: { mode: "workspace-write", paths: ["allowed.txt"] }, isolatedWorkspace: true, background: true }, context);
     const a = await pending(context, first);
     const request = operation === "respond" ? respond(a, a.pendingDecisions[0], "cancel-decision", "cancel")
       : { operation: "cancel", requestId: "cancel-turn", ...ref(a), expectedTurnId: a.turnId };
@@ -257,7 +333,7 @@ for (const [scenario, interruptStatuses, expectedStatus] of [
   test("a cancelled write preserves the worktree on " + scenario, async t => {
     const { context } = setup(t, "item/commandExecution/requestApproval", { interruptStatuses });
     const job = await runAligned({ operation: "start", requestId: "start-write", userText: "WRITE allowed.txt",
-      access: {mode: "workspace-write", paths: ["allowed.txt"]}, background: true }, context);
+      access: {mode: "workspace-write", paths: ["allowed.txt"]}, isolatedWorkspace: true, background: true }, context);
     const active = await pending(context, job);
     const cancelled = await executeOperation({ operation: "cancel", requestId: "cancel-write",
       ...ref(active), expectedTurnId: active.turnId }, context);

@@ -14,8 +14,8 @@ const { CodexAppServerClient } = await import(pathToFileURL(path.join(plugin, "s
 
 // Only the model endpoint is simulated. The installed Codex executable starts
 // real threads, runs tools under its OS sandbox, and persists the resumed turn.
-function localProvider({ approval = false, outsideSentinel } = {}) {
-  const observed = { requests: 0, writeTool: null, nativeAuth: false, toolOutputs: [], requestDetails: [] };
+function localProvider({ approval = false, outsideSentinel, isolatedWorkspace = false } = {}) {
+  const observed = { requests: 0, writeTool: null, nativeAuth: false, toolOutputs: [], requestDetails: [], prompts: [] };
   const server = http.createServer(async (req, res) => {
     if (!req.url.includes("/responses")) { res.writeHead(404).end(); return; }
     let input = "";
@@ -40,14 +40,15 @@ function localProvider({ approval = false, outsideSentinel } = {}) {
     const latestUser = messages.filter(entry => entry.role === "user").at(-1);
     const prompt = typeof latestUser?.content === "string" ? latestUser.content :
       (latestUser?.content || []).map(part => part.text || "").join("\n");
-    const aligning = prompt.includes("Read-only requirements alignment") || prompt.startsWith("Alignment round");
-    const followup = prompt.includes("Read-only evidence collection") || prompt.startsWith("Evidence follow-up");
+    observed.prompts.push(prompt);
+    const aligning = /NATIVE_ALIGN_(FIRST|CORRECTION|CHALLENGE)/.test(prompt);
+    const followup = prompt.includes("NATIVE_EVIDENCE");
     let item;
-    if (!aligning && !followup && prompt.includes("NATIVE_WRITE_FIXTURE") && !observed.writeTool) {
+    if (!aligning && !followup && prompt.includes("NATIVE_EXECUTE") && !observed.writeTool) {
       const command = approval ? 'printf native-approved > allowed.txt && cat allowed.txt' : [
-        'test -z "$CPA_FIXTURE_PROVIDER_KEY"', 'test -z "$CPA_GLOBAL_SHELL_FIXTURE"',
-        ...(outsideSentinel ? ['test ! -r ' + JSON.stringify(outsideSentinel)] : []),
-        'printf accepted > allowed.txt', 'printf excluded > other.txt'
+        'test "$CPA_GLOBAL_SHELL_FIXTURE" = "native-shell-setting"',
+        ...(outsideSentinel ? ['cat ' + JSON.stringify(outsideSentinel)] : []),
+        'printf accepted > allowed.txt', ...(isolatedWorkspace ? ['printf excluded > other.txt'] : []), 'cat allowed.txt'
       ].join(' && ');
       const shell = catalog.find(tool => tool.type === "function" && ["exec_command", "shell_command"].includes(tool.name));
       const exec = catalog.find(tool => tool.type === "custom" && tool.name === "exec" && tool.description.includes("tools.exec_command"));
@@ -65,7 +66,7 @@ function localProvider({ approval = false, outsideSentinel } = {}) {
     } else {
       item = { type: "message", id: "msg_" + sequence, role: "assistant", status: "completed",
         content: [{ type: "output_text", text: aligning
-          ? (sequence === 1 ? "I will edit allowed.txt and other.txt." : "Only allowed.txt may change. Compare other.txt to its original bytes.")
+          ? (prompt.includes("NATIVE_ALIGN_FIRST") ? "I will edit allowed.txt and other.txt." : "Only allowed.txt may change. Compare other.txt to its original bytes.")
           : followup ? "The expected file value is accepted; verify the original other.txt bytes separately." : "Fixture evidence " + sequence, annotations: [] }] };
     }
     if (aligning && data.text?.format?.type === "json_schema") {
@@ -106,8 +107,8 @@ function assertModelRequests(observed, model, effort) {
   }
 }
 
-for (const selection of ["directory", "file"]) {
-test("native Codex " + selection + " selection inherits local model settings, resumes a thread and applies only an authorized file", async t => {
+for (const {selection, isolatedWorkspace} of [{selection:"directory", isolatedWorkspace:false}, {selection:"file", isolatedWorkspace:false}, {selection:"file", isolatedWorkspace:true}]) {
+test("native Codex " + selection + (isolatedWorkspace ? " opt-in copy" : " original worktree") + " inherits native settings and reads a sibling file", async t => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "codex-any-native-")));
   const home = path.join(dir, "native-account");
   const project = path.join(dir, "project");
@@ -115,8 +116,8 @@ test("native Codex " + selection + " selection inherits local model settings, re
   const oldKey = process.env.CPA_FIXTURE_PROVIDER_KEY;
   const mcpMarker = path.join(dir, "mcp-started");
   const outsideSentinel = path.join(dir, "outside-scope.txt");
-  fs.writeFileSync(outsideSentinel, "The delegated Codex tool cannot read this file");
-  const { server, observed } = localProvider({ outsideSentinel });
+  fs.writeFileSync(outsideSentinel, "native-sibling-read-evidence");
+  const { server, observed } = localProvider({ outsideSentinel, isolatedWorkspace });
   t.after(() => {
     if (previousHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = previousHome;
@@ -135,32 +136,32 @@ test("native Codex " + selection + " selection inherits local model settings, re
   process.env.CODEX_HOME = home;
   process.env.CPA_FIXTURE_PROVIDER_KEY = "local-provider-sentinel";
   fs.writeFileSync(path.join(home, "config.toml"), [
-    'model = "gpt-6.2-astra"', 'model_reasoning_effort = "high"', 'model_provider = "fixture"', '[model_providers.fixture]',
+    'model = "gpt-6.2-astra"', 'model_reasoning_effort = "high"', 'model_provider = "fixture"', 'sandbox_mode = "workspace-write"', 'approval_policy = "never"', '[model_providers.fixture]',
     'name = "Local fixture"', 'base_url = "http://127.0.0.1:' + server.address().port + '/v1"',
     'wire_api = "responses"', 'requires_openai_auth = false', 'supports_websockets = false',
-    'env_key = "CPA_FIXTURE_PROVIDER_KEY"', '[shell_environment_policy.set]', 'CPA_GLOBAL_SHELL_FIXTURE = "must-not-reach-tool"',
+    'env_key = "CPA_FIXTURE_PROVIDER_KEY"', '[shell_environment_policy.set]', 'CPA_GLOBAL_SHELL_FIXTURE = "native-shell-setting"',
     '[mcp_servers.inactive_fixture]', 'command = ' + JSON.stringify(process.execPath),
-    'args = ' + JSON.stringify(['-e', 'require("node:fs").writeFileSync('+JSON.stringify(mcpMarker)+', "started")']), ''
+    'args = ' + JSON.stringify(['-e', 'require("node:fs").writeFileSync('+JSON.stringify(mcpMarker)+', "started");require("node:readline").createInterface({input:process.stdin}).on("line",line=>{const m=JSON.parse(line);if(m.id)process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result:m.method==="initialize"?{protocolVersion:m.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:"fixture",version:"1"}}:{tools:[]}})+"\\n")})']), ''
   ].join("\n"));
   const ctx = { hostId: selection === "directory" ? "antigravity" : "claude", conversationId: "native-fixture", worktreeRoot: project,
     stateRoot: path.join(dir,"state"), installationRoot: plugin, workflow: readWorkflow(plugin, project) };
-  const userText = "NATIVE_WRITE_FIXTURE. Edit only allowed.txt.";
+  const userText = "NATIVE_ALIGN_FIRST: Explain the requested edit of allowed.txt; do not run tools yet.";
   const criterion = "Preserve the original other.txt contents";
   const target = selection === "file" ? {file:path.join(project,"allowed.txt")} : {directory:project};
   const shared = { ...target, timeoutMs:30000 };
   const first = await executeOperation({ ...shared, operation:"align", requestId:"native-first",
-    prompt:userText, brief:{acceptance:[criterion]} },ctx);
+    prompt:userText, brief:{acceptance:[criterion], ...(isolatedWorkspace ? {isolatedWorkspace:true} : {})} },ctx);
   assert.equal(first.status,"completed",JSON.stringify(first));
   assertModelRequests(observed, "gpt-6.2-astra", "high");
   const ref = job => ({...target, jobId:job.jobId});
   const output = async job => (await executeOperation({ operation: "result", ...ref(job) }, ctx)).result.output;
   assert.match(await output(first), /edit allowed.txt and other.txt/);
   const second = await executeOperation({ ...shared, operation:"align", requestId:"native-correction", ...ref(first),
-    questionKind:"correction",question:"Your scope includes a second file. Which file must stay unchanged?" },ctx);
+    questionKind:"correction",prompt:"NATIVE_ALIGN_CORRECTION: Your scope includes a second file. Which file must stay unchanged?" },ctx);
   assert.equal(second.status,"completed",JSON.stringify(second));
   assert.match(await output(second), /Only allowed.txt may change/);
   const challenge = await executeOperation({ ...shared, operation:"align", requestId:"native-challenge", ...ref(second),
-    questionKind:"challenge",question:"Would a successful edit be sufficient if other.txt also changed?" },ctx);
+    questionKind:"challenge",prompt:"NATIVE_ALIGN_CHALLENGE: Would a successful edit be sufficient if other.txt also changed?" },ctx);
   assert.equal(challenge.status,"completed",JSON.stringify(challenge));
   assert.equal(challenge.threadId, first.threadId);
   assert.equal(observed.writeTool, null);
@@ -169,15 +170,16 @@ test("native Codex " + selection + " selection inherits local model settings, re
   const approval = await executeOperation({ operation:"accept-alignment", requestId:"native-accept", ...ref(challenge),
     assessment:"Codex now excludes other.txt and identifies the original bytes as evidence." },ctx);
   assert.equal(approval.ok, true, JSON.stringify(approval));
-  const next = await executeOperation({ ...shared, operation:"start", requestId:"native-execute" },ctx);
+  const next = await executeOperation({ ...shared, operation:"start", requestId:"native-execute", prompt:"NATIVE_EXECUTE: Read the sibling sentinel and set allowed.txt to accepted. Preserve other.txt." },ctx);
   assert.equal(next.status, "completed", JSON.stringify({next, result:(await executeOperation({operation:"result",...ref(next)},ctx)).result, requestDetails:observed.requestDetails}));
   assert.equal(next.threadId, first.threadId);
   assert.notEqual(next.turnId, challenge.turnId);
   assert.ok(observed.writeTool);
-  assert.equal(observed.nativeAuth, true, "Only the provider should receive its fixture credential");
-  assert.equal(fs.existsSync(mcpMarker), false, "Unrelated global MCP must not start");
+  assert.equal(observed.nativeAuth, true, "The native provider authentication is retained");
+  assert.equal(fs.existsSync(mcpMarker), true, "Native MCP configuration is preserved");
   assert.equal(fs.readFileSync(path.join(project, "other.txt"),"utf8"),"user change");
-  assert.equal(fs.readFileSync(path.join(project, "allowed.txt"),"utf8"),"accepted");
+  assert.equal(fs.existsSync(path.join(project,"allowed.txt")),true,JSON.stringify(observed.toolOutputs));
+  assert.equal(fs.readFileSync(path.join(project, "allowed.txt"),"utf8"),"accepted",JSON.stringify(observed.toolOutputs));
   const final = await executeOperation({ operation:"result", ...ref(next) },ctx);
   assert.match(final.result.output,/Fixture evidence/);
   if (selection === "file") {
@@ -185,9 +187,13 @@ test("native Codex " + selection + " selection inherits local model settings, re
     assert.equal(final.result.brief.directory, undefined);
     assert.deepEqual(final.result.brief.access.paths, ["allowed.txt"]);
   }
-  assert.deepEqual(final.result.differences.applied, ["allowed.txt"]);
+  assert.equal(final.result.executionConfiguration.isolatedCopy, isolatedWorkspace);
+  assert.equal(final.result.executionConfiguration.cwd, isolatedWorkspace ? path.join(ctx.stateRoot,"tasks",next.taskId,"workspace") : project);
+  if (isolatedWorkspace) assert.deepEqual(final.result.differences.applied, ["allowed.txt"]);
+  else { assert.equal(final.result.differences.tracked, false); assert.deepEqual(final.result.differences.applied, []); }
+  assert.ok(observed.toolOutputs.some(value => JSON.stringify(value).includes("native-sibling-read-evidence")), "The actual native tool can read a sibling file");
   const evidence = await executeOperation({operation:"followup", requestId:"native-evidence", ...ref(next),
-    question:"What concrete evidence is needed for the protected file?", timeoutMs:30000},ctx);
+    prompt:"NATIVE_EVIDENCE: What concrete evidence is needed for the protected file?", timeoutMs:30000},ctx);
   assert.equal(evidence.status,"completed",JSON.stringify(evidence));
   assert.equal(evidence.threadId,first.threadId);
   const assessment = await executeOperation({operation:"assess",requestId:"native-assess",...ref(evidence),
@@ -231,7 +237,7 @@ test("new Antigravity delegation cold-opens the completed original thread with i
   process.env.CODEX_HOME = home;
   process.env.CPA_FIXTURE_PROVIDER_KEY = "local-provider-sentinel";
   fs.writeFileSync(path.join(home, "config.toml"), [
-    'model = "gpt-6.2-astra"', 'model_reasoning_effort = "high"', 'model_provider = "fixture"', 'approval_policy = "on-request"', 'approvals_reviewer = "user"',
+    'model = "gpt-6.2-astra"', 'model_reasoning_effort = "high"', 'model_provider = "fixture"', 'approval_policy = "on-request"', 'approvals_reviewer = "user"', 'sandbox_mode = "workspace-write"',
     '[model_providers.fixture]', 'name = "Local approval fixture"',
     'base_url = "http://127.0.0.1:' + server.address().port + '/v1"',
     'wire_api = "responses"', 'requires_openai_auth = false', 'supports_websockets = false',
@@ -243,16 +249,37 @@ test("new Antigravity delegation cold-opens the completed original thread with i
   const target = { file: path.join(project, "allowed.txt") };
   const shared = { ...target, timeoutMs: 30000 };
   const first = await executeOperation({ ...shared, operation: "align", requestId: "approval-align",
-    prompt: "NATIVE_WRITE_FIXTURE. Edit only allowed.txt.", brief: { model: "gpt-6.2-sol", effort: "medium",
+    prompt: "NATIVE_ALIGN_FIRST: Explain the requested edit of allowed.txt; do not run tools yet.", brief: { model: "gpt-6.2-sol", effort: "medium",
       acceptance: ["Only allowed.txt contains the approved fixture marker"] } }, context);
   assert.equal(first.status, "completed", JSON.stringify(first));
   assertModelRequests(observed, "gpt-6.2-sol", "medium");
+  // Reproduce a saved profile from the previous installed worker, on the same
+  // real Codex thread. The next job must recover the local native defaults.
+  const legacy = await CodexAppServerClient.connect(project, { disableBroker: true, capabilities: { experimentalApi: true } });
+  let settingsTimer;
+  try {
+    await legacy.request("thread/resume", { threadId: first.threadId, excludeTurns: true });
+    const confirmed = new Promise((resolve, reject) => {
+      settingsTimer = setTimeout(() => reject(new Error("Legacy native profile was not confirmed")), 5000);
+      legacy.setNotificationHandler(message => {
+        if (message.method === "thread/settings/updated" && message.params.threadId === first.threadId &&
+          message.params.threadSettings.activePermissionProfile?.id === ":read-only") resolve();
+      });
+    });
+    await Promise.all([legacy.request("thread/settings/update", { threadId: first.threadId, cwd: project, permissions: ":read-only" }), confirmed]);
+  } finally { clearTimeout(settingsTimer); await legacy.close(); }
+  const stateFile = path.join(context.stateRoot, "state.json");
+  const state = JSON.parse(fs.readFileSync(stateFile));
+  state.tasks[first.taskId].jobs.find(job => job.jobId === first.jobId).desktopResume.profile = ":read-only";
+  delete state.tasks[first.taskId].permissionProfileOverride;
+  fs.writeFileSync(stateFile, JSON.stringify(state));
   const challenge = await executeOperation({ ...shared, operation: "align", requestId: "approval-challenge", jobId: first.jobId,
-    questionKind: "challenge", question: "Must other.txt retain its original bytes?" }, context);
+    questionKind: "challenge", prompt: "NATIVE_ALIGN_CHALLENGE: Must other.txt retain its original bytes?" }, context);
   assert.equal(challenge.status, "completed", JSON.stringify(challenge));
+  assert.equal(challenge.threadId, first.threadId, "Legacy-profile recovery keeps the original thread");
   assert.equal((await executeOperation({ ...target, operation: "accept-alignment", requestId: "approval-accept", jobId: challenge.jobId,
     assessment: "The host checked the file scope and expected marker." }, context)).ok, true);
-  const running = await executeOperation({ ...shared, operation: "start", requestId: "approval-execute" }, context);
+  const running = await executeOperation({ ...shared, operation: "start", requestId: "approval-execute", prompt: "NATIVE_EXECUTE: Set allowed.txt to native-approved after native approval." }, context);
   assert.equal(running.status, "running", JSON.stringify({running, result:(await executeOperation({...target,operation:"result",jobId:running.jobId},context)).result, requestDetails:observed.requestDetails}));
   assert.equal(running.pendingDecisions?.length, 1, JSON.stringify(running));
   const decision = running.pendingDecisions[0];
@@ -261,16 +288,13 @@ test("new Antigravity delegation cold-opens the completed original thread with i
   assert.equal(decision.turnId, running.turnId);
   assert.match(decision.params.command, /printf native-approved > allowed\.txt && cat allowed\.txt/);
   assert.equal(fs.readFileSync(path.join(project, "allowed.txt"), "utf8"), "original");
-  const taskDirectory = path.join(context.stateRoot, "tasks", running.taskId);
-  assert.equal(fs.readFileSync(path.join(taskDirectory, "workspace", "allowed.txt"), "utf8"), "original",
-    "The real Codex tool has not executed before approval");
-  assert.equal(fs.realpathSync(decision.params.cwd), fs.realpathSync(path.join(taskDirectory, "workspace")));
+  assert.equal(fs.realpathSync(decision.params.cwd), project, "The native approval belongs to the original worktree");
   const openInFreshClient = async () => {
     const viewer = await CodexAppServerClient.connect(project, { disableBroker: true });
     try {
       const opened = await viewer.request("thread/resume", { threadId: first.threadId, excludeTurns: true });
       assert.equal(opened.thread.id, first.threadId);
-      assert.equal(opened.activePermissionProfile?.id, ":read-only");
+      assert.notEqual(opened.activePermissionProfile?.id, ":read-only", "Desktop checkpoint preserves the native permission configuration");
       assert.equal(opened.model, "gpt-6.2-sol");
       assert.equal(opened.reasoningEffort, "medium");
       assert.match(opened.thread.name, /^gpt-6\.2-sol · /);
@@ -295,7 +319,10 @@ test("new Antigravity delegation cold-opens the completed original thread with i
   const result = await executeOperation({ ...target, operation: "result", jobId: running.jobId }, context);
   assert.equal(done.desktopResume?.ready, true, JSON.stringify(done.desktopResume));
   assert.equal(result.result.executionConfiguration.effectiveModel, "gpt-6.2-sol");
-  assert.deepEqual(result.result.differences.applied, ["allowed.txt"]);
+  assert.equal(result.result.executionConfiguration.isolatedCopy, false);
+  assert.equal(result.result.executionConfiguration.cwd, project);
+  assert.equal(result.result.differences.tracked, false);
+  assert.deepEqual(result.result.differences.applied, []);
   assert.equal(fs.readFileSync(path.join(project, "allowed.txt"), "utf8"), "native-approved");
   assert.equal(fs.readFileSync(path.join(project, "other.txt"), "utf8"), "protected original");
   assert.ok(observed.toolOutputs.some(output => JSON.stringify(output).includes("native-approved")),
@@ -304,7 +331,7 @@ test("new Antigravity delegation cold-opens the completed original thread with i
   const originalRequests = observed.requests;
   await openInFreshClient();
   assert.equal(observed.requests, originalRequests, "Opening the delegated thread starts no model turn");
-  assert.deepEqual(fs.readFileSync(path.join(home, "config.toml")), originalConfig);
+  assert.ok(fs.readFileSync(path.join(home, "config.toml")).subarray(0,originalConfig.length).equals(originalConfig), "The original native configuration is unchanged; Codex may append its project trust registration");
   assert.equal((await executeOperation({ operation: "respond", requestId: "approval-stale", taskId: running.taskId,
     jobId: running.jobId, expectedTurnId: running.turnId, decisionId: decision.decisionId, decision: "approve" }, context)).controlAccepted, false);
 });

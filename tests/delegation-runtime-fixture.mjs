@@ -36,13 +36,19 @@ case "thread/settings/update":
 case "turn/start": {
   thread=m.params.threadId; turn="turn-" + state.next++;
   const text = m.params.input[0].text;
-  const aligning = text.startsWith("Alignment round");
-  const followup = text.startsWith("Evidence follow-up");
+  const taskId = path.basename(path.dirname(process.env.TMPDIR));
+  const runtimePath = path.resolve(process.env.TMPDIR, "../../..", "state.json");
+  const runtime = fs.existsSync(runtimePath) ? JSON.parse(fs.readFileSync(runtimePath)) : null;
+  const task = runtime?.tasks?.[taskId];
+  const job = task?.jobs.find(job => job.jobId === task.activeJobId);
+  const aligning = job?.phase === "alignment";
+  const followup = job?.phase === "followup";
   if (aligning || followup) {
     if (aligning) state.lastAlignmentTurn = m.params;
+    if (followup) state.lastFollowupTurn = m.params;
     state.alignmentTurns = (state.alignmentTurns || 0) + (aligning ? 1 : 0);
     answer = followup ? "Only a serial test ran; there is no overlapping-write assertion."
-      : text.startsWith("Alignment round 1") ? "I will inspect findings 2 and 3."
+      : job.roundKind === "restatement" ? "I will inspect findings 2 and 3."
       : text.includes("serial pass alone") ? "I will reproduce overlapping writes for finding 3 and check the final state."
       : "I will exclude finding 2 and only inspect finding 3.";
     if (m.params.outputSchema) answer = JSON.stringify({answer, deliverable:"answer", paths:[]});
@@ -55,7 +61,7 @@ case "turn/start": {
   state.starts++; state.lastTurn=m.params; save();
   waitingForClarification = text.includes("Only review finding 3");
   if(waitingForClarification) answer = "Tests passed.";
-  if(text.includes("WRITE")) { fs.writeFileSync("allowed.txt", "codex edit\\n"); fs.writeFileSync("outside.txt", "outside edit\\n"); fs.mkdirSync(".git",{recursive:true}); fs.writeFileSync(".git/HEAD", "fake git"); }
+  if(text.includes("WRITE")) { fs.writeFileSync("allowed.txt", "codex edit\\n"); if (fs.existsSync(path.resolve(process.env.TMPDIR, "../workspace")) && fs.realpathSync(process.cwd()) === fs.realpathSync(path.resolve(process.env.TMPDIR, "../workspace"))) { fs.writeFileSync("outside.txt", "outside edit\\n"); fs.mkdirSync(".git",{recursive:true}); fs.writeFileSync(".git/HEAD", "fake git"); } }
   if(!text.includes("DROP_RECEIPT")) reply({turn:{id:turn,status:"inProgress"}});
   send({method:"turn/started",params:{threadId:thread,turn:{id:turn,status:"inProgress"}}});
   if(text.includes("OTHER_THREAD_EVENT")) send({method:"item/completed",params:{threadId:"another-thread",turnId:turn,item:{type:"agentMessage",text:"Unrelated evidence"}}});

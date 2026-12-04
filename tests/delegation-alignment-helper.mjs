@@ -3,10 +3,11 @@ import { executeOperation } from "../plugins/codex/runtime/jobs/engine.mjs";
 
 export const criterion = "Give evidence for the requested behavior";
 
-export async function prepareExecution(request, context, invoke = executeOperation) {
+export async function prepareExecution(request, context, invoke = executeOperation, briefOverrides = {}) {
+  const { isolatedWorkspace, ...executionRequest } = request;
   const data = { userText: request.userText, workflowSha256: context.workflow.sha256, timeoutMs: 15000 };
   const access = request.access ?? { mode: "read-only" };
-  const brief = { goal: request.userText, acceptance: [criterion], access };
+  const brief = { goal: request.userText, acceptance: [criterion], access, ...(isolatedWorkspace === undefined ? {} : { isolatedWorkspace }), ...briefOverrides };
   const a = await invoke({ ...data, operation: "align", taskId: request.taskId, requestId: request.requestId + ":goal", brief }, context);
   assert.equal(a.status, "completed", JSON.stringify(a));
   const b = await invoke({ ...data, operation: "align", requestId: request.requestId + ":challenge", taskId: a.taskId,
@@ -16,9 +17,9 @@ export async function prepareExecution(request, context, invoke = executeOperati
     jobId: b.jobId, resultVersion: b.resultVersion, assessment: "The host checked the goal, scope and observable criterion." }, context);
   assert.equal(accepted.ok, true, JSON.stringify(accepted));
   assert.ok(accepted.alignmentVersion);
-  return { ...request, workflowSha256: context.workflow.sha256, taskId: b.taskId, alignmentVersion: accepted.alignmentVersion };
+  return { ...executionRequest, workflowSha256: context.workflow.sha256, taskId: b.taskId, alignmentVersion: accepted.alignmentVersion };
 }
 
-export async function runAligned(request, context) {
-  return executeOperation(await prepareExecution(request, context), context);
+export async function runAligned(request, context, briefOverrides = {}) {
+  return executeOperation(await prepareExecution(request, context, executeOperation, briefOverrides), context);
 }

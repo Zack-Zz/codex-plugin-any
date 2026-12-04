@@ -1,5 +1,19 @@
 # Release notes / 发布说明
 
+## 1.0.4
+
+### English
+
+- Delegated tasks run in the original worktree and inherit Codex's native file access, networking and approval settings. A temporary editable copy or a named Codex permission profile is available when explicitly requested. Direct edits remain in the worktree if a turn is cancelled or fails.
+- The host writes the prompt for each alignment, execution, follow-up and steering turn. The plugin forwards it verbatim.
+- Antigravity can reopen the original Codex thread. The next delegation restores native defaults for threads saved with the plugin's old read-only setting. Each host waits for Codex to release the thread before the next round can begin.
+
+### 中文
+
+- 委托默认直接在原工作树执行，沿用 Codex 原生的文件访问、联网和审批设置。明确要求时可使用临时副本或指定已有的 Codex 权限配置。任务取消或失败前的直接修改会留在原工作树。
+- 宿主为对齐、执行、追问和中途纠正分别编写提示词，插件原样转发。
+- Antigravity 仍可打开原 Codex 线程。使用过插件旧只读设置的线程会在下一次委托时恢复原生默认权限。各宿主都会等 Codex 释放线程后再开始下一轮。
+
 ## 1.0.3
 
 ### English

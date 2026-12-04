@@ -31,18 +31,19 @@ function validate(request, selection, promptBased) {
       fail("invalid_request", "Use only the fields of a response to the current native request.");
     }
   }
-  if (request.operation === "steer" && !nonempty(request.userText)) fail("invalid_request", "userText is required");
+  if (request.prompt !== undefined && !nonempty(request.prompt)) fail("invalid_request", "Provide a nonempty task prompt.");
+  if (request.operation === "steer" && !nonempty(request.prompt ?? request.userText)) fail("invalid_request", "A steer prompt is required.");
   if (request.operation === "align") {
     if (request.questionKind !== undefined && !["correction", "challenge"].includes(request.questionKind)) fail("invalid_request", "questionKind must be correction or challenge");
     if (request.brief !== undefined || (!request.taskId && !selection)) {
       normalizeBrief(request.brief);
       if (!nonempty(request.userText) || (!selection && !promptBased && !nonempty(request.workflowSha256))) fail("invalid_request", "The first alignment round requires userText and workflowSha256");
-    } else if (!nonempty(request.question)) fail("invalid_request", "An alignment follow-up question is required");
+    } else if (!nonempty(request.prompt ?? request.question)) fail("invalid_request", "An alignment follow-up prompt is required.");
   }
   if (["align", "followup"].includes(request.operation) && request.access !== undefined && (request.access.mode !== "read-only" || Object.keys(request.access).some(key => key !== "mode"))) fail("unsupported_scope", "Alignment and evidence follow-up are read-only");
   if (request.operation === "accept-alignment" && !nonempty(request.assessment)) fail("invalid_request", "A nonempty host assessment is required");
-  if (request.operation === "followup" && !nonempty(request.question)) fail("invalid_request", "A follow-up question is required");
-  if (launches.has(request.operation) && !new Set(["darwin", "linux"]).has(process.platform)) fail("unsupported_scope", "This platform has no verified execution sandbox configuration");
+  if (request.operation === "followup" && !nonempty(request.prompt ?? request.question)) fail("invalid_request", "A follow-up prompt is required.");
+  if (launches.has(request.operation) && !new Set(["darwin", "linux"]).has(process.platform)) fail("runtime_dependency_unavailable", "Delegation requires the plugin's POSIX state locking and control socket.");
   if (request.operation === "steer" && typeof request.expectedTurnId !== "string") fail("invalid_request", "expectedTurnId is required");
 }
 function requireJob(task, request) {
@@ -252,7 +253,7 @@ async function mutate(request, context, selection, promptBased) {
       return receipt(task, job, request.requestId);
     }
     const task = ownedTask(state, context, request.taskId);
-    if (request.operation === "steer" && Object.entries(request).some(([key, value]) => value !== undefined && !["schemaVersion", "operation", "requestId", "taskId", "jobId", "userText", "expectedTurnId"].includes(key))) fail("unsupported_scope", "steer cannot change task parameters or permissions");
+    if (request.operation === "steer" && Object.entries(request).some(([key, value]) => value !== undefined && !["schemaVersion", "operation", "requestId", "taskId", "jobId", "userText", "prompt", "expectedTurnId"].includes(key))) fail("unsupported_scope", "steer cannot change task parameters or permissions");
     const job = requireJob(task, request);
     reconcile(task, job, state, context);
     if (request.operation === "accept-alignment") {

@@ -18,22 +18,26 @@ export function taskFromPrompt(request) {
   if (request?.operation !== "align" || (request.prompt === undefined && request.brief === undefined)) return request;
   const {prompt, kind, ...rest} = request;
   if (prompt !== undefined && !nonempty(prompt)) fail("invalid_request", "Provide a nonempty task prompt.");
+  if ((rest.taskId || rest.jobId) && rest.brief === undefined) return request;
   if (rest.brief !== undefined && (!rest.brief || typeof rest.brief !== "object" || Array.isArray(rest.brief))) fail("invalid_request", "brief must be an object");
   const brief = {...rest.brief};
   brief.goal ??= prompt;
-  if (prompt !== undefined && prompt !== brief.goal) brief.prompt = prompt;
   if (kind !== undefined) {
     if (!nonempty(kind) || (brief.kind !== undefined && brief.kind !== kind)) fail("invalid_request", "Specify a consistent task kind.");
     brief.kind = kind;
   }
   brief.acceptance ??= [brief.goal];
-  return {...rest, userText: rest.userText ?? prompt ?? brief.goal, brief};
+  return {...rest, ...(prompt !== undefined ? {prompt} : {}), userText: rest.userText ?? brief.goal, brief};
 }
 
 export function normalizeBrief(brief) {
   if (!brief || typeof brief !== "object" || Array.isArray(brief) || !nonempty(brief.goal) || !Array.isArray(brief.acceptance) || !brief.acceptance.length || brief.acceptance.some(value => !nonempty(value))) fail("invalid_request", "The task needs a goal and nonempty acceptance criteria.");
   if (new Set(brief.acceptance).size !== brief.acceptance.length) fail("invalid_request", "Acceptance criteria must be distinct");
   const result = {...brief};
+  if (brief.isolatedWorkspace !== undefined && typeof brief.isolatedWorkspace !== "boolean") fail("invalid_request", "isolatedWorkspace must be a boolean.");
+  if (brief.permissionProfile !== undefined && (!nonempty(brief.permissionProfile) || brief.permissionProfile !== brief.permissionProfile.trim() || brief.permissionProfile.length > 256)) {
+    fail("invalid_request", "permissionProfile must be the name of a Codex permission profile.");
+  }
   if (brief.paths !== undefined) result.paths = normalizeAccess({mode:"workspace-write", paths:brief.paths}).paths;
   if (brief.access !== undefined || reportKinds.has(brief.kind)) {
     const access = brief.access ?? {mode: "read-only"};
@@ -62,14 +66,14 @@ export function successfulAlignment(context, task, job) {
 export function executionRequest(request, task, workflow) {
   const alignment = task.alignment;
   if (!alignment?.accepted || alignment.executionJobId || request.alignmentVersion !== alignment.version || alignment.workflowSha256 !== workflow.sha256) fail("alignment_required", "Complete and accept two alignment rounds for this execution");
-  const allowed = new Set(["schemaVersion", "operation", "requestId", "taskId", "alignmentVersion", "userText", "access", "workflowSha256", "background", "execution", "timeoutMs", "deadlineMs"]);
+  const allowed = new Set(["schemaVersion", "operation", "requestId", "taskId", "alignmentVersion", "userText", "prompt", "access", "workflowSha256", "background", "execution", "timeoutMs", "deadlineMs"]);
   if (Object.keys(request).some(key => !allowed.has(key))) fail("alignment_required", "Execution parameters must come from the accepted brief; align again to change them");
   if (request.userText !== undefined && request.userText !== alignment.userText) fail("alignment_required", "userText must match the accepted user request exactly");
   const access = alignment.executionAccess ?? alignment.brief.access;
   if (request.access !== undefined && !same(normalizeAccess(request.access), access)) fail("alignment_required", "access must match the accepted brief");
   const brief = { ...alignment.brief, access };
   if (!brief.kind && alignment.deliverable === "review") brief.kind = "review";
-  return { ...brief, ...request, userText: alignment.userText, access, brief, phase: "execution" };
+  return { ...brief, ...request, prompt: request.prompt ?? alignment.userText, userText: alignment.userText, access, brief, phase: "execution" };
 }
 export function validateDeliveryReview(review, brief) {
   if (!review || !nonempty(review.answer) || !Array.isArray(review.checks)) fail("invalid_request", "Delivered results require review.answer and review.checks");
@@ -89,7 +93,7 @@ export function prepareAlignment(request, task, workflow, context) {
     previous = selectedJob(task, request.jobId);
     requireResultVersion(task, previous, request);
     if (previous !== task.jobs.at(-1) || !successfulAlignment(context, task, previous)) fail("alignment_required", "Continue from the latest successful alignment response");
-    if (!nonempty(request.question)) fail("invalid_request", "Use a question to correct or challenge the preceding alignment response");
+    if (!nonempty(request.prompt ?? request.question)) fail("invalid_request", "Provide a prompt for the next alignment round.");
   } else {
     if (!proposed || !nonempty(userText) || request.brief === undefined || request.workflowSha256 !== workflow.sha256) fail("alignment_required", "Restart alignment with the user request, brief and current workflowSha256");
     task.alignment = { generation: crypto.randomUUID(), brief: proposed, userText, workflowSha256: workflow.sha256, accepted: false, version: null, executionJobId: null };
@@ -100,6 +104,7 @@ export function prepareAlignment(request, task, workflow, context) {
   task.alignment.version = null;
   const round = task.jobs.filter(job => job.phase === "alignment" && job.alignmentGeneration === task.alignment.generation).length + 1;
   return { operation: request.operation, requestId: request.requestId, userText, brief: proposed, model: proposed.model, effort: proposed.effort,
+    prompt: request.prompt ?? (changed ? userText : request.question),
     access: { mode: "read-only" }, phase, round, roundKind: changed ? "restatement" : request.questionKind ?? "challenge", question: request.question,
     ...(previous ? { previous: { jobId: previous.jobId, resultVersion: previous.resultVersion, output: readResult(context, task, previous).output } } : {}) };
 }
@@ -144,9 +149,9 @@ export function prepareFollowup(request, task, context) {
   const workflow = previous.workflow;
   const phase = "followup";
   const effective = { operation: request.operation, requestId: request.requestId, userText: previous.request.userText, model: previous.request.brief?.model, effort: previous.request.brief?.effort,
-    brief: previous.request.brief, access: { mode: "read-only" }, phase, question: request.question,
+    brief: previous.request.brief, access: { mode: "read-only" }, phase, question: request.question ?? request.prompt, prompt: request.prompt ?? request.question,
     previous: { jobId: previous.jobId, resultVersion: previous.resultVersion, output: priorResult.output } };
-  if (Object.keys(request).some(key => !["schemaVersion", "operation", "requestId", "taskId", "jobId", "resultVersion", "question", "access", "background", "execution", "timeoutMs", "deadlineMs"].includes(key))) fail("alignment_required", "Follow-up may only ask for evidence about the completed task");
+  if (Object.keys(request).some(key => !["schemaVersion", "operation", "requestId", "taskId", "jobId", "resultVersion", "question", "prompt", "access", "background", "execution", "timeoutMs", "deadlineMs"].includes(key))) fail("alignment_required", "Follow-up may only ask for evidence about the completed task");
   return { effective, workflow };
 }
 

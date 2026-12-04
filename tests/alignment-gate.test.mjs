@@ -88,16 +88,16 @@ test("changed brief resets successful rounds, preserves thread and invalidates a
   assert.equal(early.code, "alignment_required");
 });
 
-test("formal execution uses the agreed scope without repeating the user instruction or access", async (t) => {
+test("formal execution preserves the agreed scope and accepts the host execution prompt", async (t) => {
   const context = fixture(t);
   const writableBrief = { ...brief, access: { mode: "workspace-write", paths: ["allowed.txt"] } };
   const { approval } = await accepted(context, { brief: writableBrief });
   const base = { operation: "start", taskId: approval.taskId, alignmentVersion: approval.alignmentVersion, ...options };
-  for (const [index, changes] of [ { userText: "Different", access: writableBrief.access }, { userText: "Investigate", access: { mode: "workspace-write", paths: ["."] } }, { userText: "Investigate", access: writableBrief.access, prompt: "Another task" } ].entries()) {
+  for (const [index, changes] of [ { access: { mode: "workspace-write", paths: ["."] } } ].entries()) {
     const rejected = await executeOperation({ ...base, requestId: `reject-${index}`, ...changes }, context);
     assert.equal(rejected.ok, false, JSON.stringify(rejected));
   }
-  const execution = await executeOperation({ ...base, requestId: "write" }, context);
+  const execution = await executeOperation({ ...base, requestId: "write", prompt: "WRITE only allowed.txt under the accepted scope" }, context);
   assert.equal(execution.status, "completed", JSON.stringify(execution));
 });
 
@@ -437,8 +437,9 @@ for (const deliverable of ["review", "answer", "changes"]) {
     const job = await executeOperation({operation:"start",taskId:first.taskId,requestId:"work"},context);
     assert.equal(job.status,"completed",JSON.stringify(job));
     const result = await send({operation:"result",jobId:job.jobId});
-    assert.equal(result.result.executionConfiguration.isolatedCopy, deliverable === "changes");
-    assert.deepEqual(result.result.differences.applied,deliverable === "changes" ? ["allowed.txt"] : []);
+    assert.equal(result.result.executionConfiguration.isolatedCopy, false);
+    if (deliverable === "changes") assert.equal(result.result.differences.tracked, false);
+    assert.deepEqual(result.result.differences.applied, []);
     if (deliverable === "review") assert.equal(result.reviewHistory[0].jobId, job.jobId);
     assert.equal(fs.existsSync(path.join(context.worktreeRoot,"outside.txt")),false);
   });

@@ -81,7 +81,7 @@ test("only authorized isolated differences return and existing user edits surviv
   fs.writeFileSync(path.join(context.worktreeRoot, "outside.txt"), "outside before\n");
   fs.mkdirSync(path.join(context.worktreeRoot, ".git"));
   fs.writeFileSync(path.join(context.worktreeRoot, ".git", "HEAD"), "original");
-  const first = await runAligned({ operation: "start", requestId: "write", userText: "WRITE", access: { mode: "workspace-write", paths: ["allowed.txt"] }, timeoutMs: 5000 }, context);
+  const first = await runAligned({ operation: "start", requestId: "write", userText: "WRITE", isolatedWorkspace: true, access: { mode: "workspace-write", paths: ["allowed.txt"] }, timeoutMs: 5000 }, context);
   assert.equal(first.status, "completed");
   assert.equal(fs.readFileSync(path.join(context.worktreeRoot, "allowed.txt"), "utf8"), "codex edit\n");
   assert.equal(fs.readFileSync(path.join(context.worktreeRoot, "outside.txt"), "utf8"), "outside before\n");
@@ -108,7 +108,7 @@ test("write snapshots omit ignored build products and preserve prototype-like fi
   const huge = fs.openSync(path.join(context.worktreeRoot, "node_modules", "huge.bin"), "w");
   fs.ftruncateSync(huge, 270 * 1024 * 1024); fs.closeSync(huge);
   fs.writeFileSync(path.join(context.worktreeRoot, "__proto__"), "prototype file\n");
-  const job = await runAligned({ operation: "start", requestId: "ignored", userText: "Inspect snapshot", access: { mode: "workspace-write", paths: ["allowed.txt"] }, timeoutMs: 5000 }, context);
+  const job = await runAligned({ operation: "start", requestId: "ignored", userText: "Inspect snapshot", isolatedWorkspace: true, access: { mode: "workspace-write", paths: ["allowed.txt"] }, timeoutMs: 5000 }, context);
   assert.equal(job.status, "completed");
   const copied = path.join(context.stateRoot, "tasks", job.taskId, "workspace");
   assert.equal(fs.existsSync(path.join(copied, "node_modules", "huge.bin")), false);
@@ -185,7 +185,7 @@ for (const [stop, text] of [["failed", "WRITE FAIL_AFTER_EDIT"], ["cancelled", "
   test("a " + stop + " turn preserves the original worktree and reports its isolated changes", async t => {
     const context = fixture(t);
     fs.writeFileSync(path.join(context.worktreeRoot, "allowed.txt"), "starting bytes");
-    const job = await runAligned({operation:"start",requestId:"start",userText:text,background:true,
+    const job = await runAligned({operation:"start",requestId:"start",userText:text,background:true,isolatedWorkspace:true,
       access:{mode:"workspace-write",paths:["allowed.txt"]}}, context);
     if (stop === "cancelled") {
       let running;

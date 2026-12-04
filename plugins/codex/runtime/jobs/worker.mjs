@@ -4,12 +4,10 @@ import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { atomicJson, digest, jobDirectory, ownedTask, ownerKey, receipt, selectedJob, terminal, transact } from "./store.mjs";
 import { normalizePaths, snapshotWorkspace, applyWorkspace } from "../codex/isolation.mjs";
-import { buildPrompt, connectExecutor, threadParameters, verifyExecutorScope } from "../codex/executor.mjs";
+import { connectExecutor, nativePermissionDefaults, threadParameters } from "../codex/executor.mjs";
 
 import { createDecisionInbox } from "./decision-inbox.mjs";
 import { planOutputSchema, planningReply } from "./task-prompt.mjs";
-
-const desktopProfile = ":read-only";
 
 async function waitForDesktopStep(work, timeoutMessage) {
   let timer;
@@ -26,12 +24,12 @@ async function waitForDesktopStep(work, timeoutMessage) {
 async function checkpointDesktopThread(client, threadId, cwd, settingsUpdated) {
   try {
     await waitForDesktopStep(Promise.all([
-      client.request("thread/settings/update", { threadId, cwd, permissions: desktopProfile }),
+      client.request("thread/settings/update", { threadId, cwd }),
       settingsUpdated
     ]), "Codex did not confirm the desktop session settings");
-    return { profile: desktopProfile, ready: true };
+    return { ready: true };
   } catch (error) {
-    return { profile: desktopProfile, ready: false, error: error.message };
+    return { ready: false, error: error.message };
   }
 }
 
@@ -52,7 +50,12 @@ export async function runWorker({ context, taskId, jobId }) {
   const directory = jobDirectory(context, jobId);
   const taskDirectory = path.join(context.stateRoot, "tasks", taskId);
   const writable = job.request.access.mode === "workspace-write";
-  const cwd = writable ? path.join(taskDirectory, "workspace") : context.worktreeRoot;
+  const isolatedCopy = writable && job.request.brief?.isolatedWorkspace === true;
+  const cwd = isolatedCopy ? path.join(taskDirectory, "workspace") : context.worktreeRoot;
+  const permissionProfile = job.request.brief?.permissionProfile;
+  const previousPermissionOverride = Object.hasOwn(initial.task, "permissionProfileOverride")
+    ? initial.task.permissionProfileOverride
+    : initial.task.jobs.findLast(previous => previous.desktopResume?.ready)?.desktopResume.profile;
   const paths = normalizePaths(job.request.access.paths);
   const exactFile = initial.task.file && path.relative(context.worktreeRoot, initial.task.file);
   let client;
@@ -88,17 +91,17 @@ export async function runWorker({ context, taskId, jobId }) {
   const completion = new Promise((resolve) => { resolveCompletion = resolve; });
   try {
     fs.mkdirSync(taskDirectory, { recursive: true, mode: 0o700 });
-    baseline = writable ? snapshotWorkspace(context.worktreeRoot, cwd, paths, exactFile) : {};
-    atomicJson(path.join(directory, "baseline.json"), baseline);
-    const connected = await connectExecutor(cwd, taskDirectory, context.hostId, job.request.access.mode);
-    client = connected.client;
-    const scopeEvidence = await verifyExecutorScope(connected, cwd, taskDirectory, job.request.access.mode);
+    if (isolatedCopy) {
+      baseline = snapshotWorkspace(context.worktreeRoot, cwd, paths, exactFile);
+      atomicJson(path.join(directory, "baseline.json"), baseline);
+    }
+    client = await connectExecutor(cwd, taskDirectory, context.hostId);
     client.setNotificationHandler((message) => {
       fs.appendFileSync(path.join(directory, "events.jsonl"), `${JSON.stringify(message)}\n`, { mode: 0o600 });
       const eventThread = message.params?.threadId;
       if (eventThread === threadId && confirmDesktopSettings && message.method === "thread/settings/updated") {
         const settings = message.params.threadSettings;
-        if (settings?.activePermissionProfile?.id === desktopProfile && settings.cwd === context.worktreeRoot) {
+        if (settings?.cwd === context.worktreeRoot) {
           confirmDesktopSettings();
         }
       }
@@ -135,19 +138,26 @@ export async function runWorker({ context, taskId, jobId }) {
         }
       }
     });
-    const parameters = threadParameters(cwd, job.request, connected, threadId);
+    const parameters = threadParameters(cwd, job.request, threadId);
+    if (threadId && !permissionProfile && previousPermissionOverride) {
+      Object.assign(parameters, await nativePermissionDefaults(client, cwd));
+    }
     const threadResponse = await client.request(threadId ? "thread/resume" : "thread/start", parameters);
     if (threadId && threadResponse.thread?.id !== threadId) throw Object.assign(new Error("Executor resumed a different thread"), { code: "protocol_mismatch" });
     threadId = threadResponse.thread?.id;
     if (!threadId) throw Object.assign(new Error("Executor returned no thread ID"), { code: "protocol_mismatch" });
-    if (threadResponse.activePermissionProfile?.id !== connected.profileId) throw Object.assign(new Error("Executor did not confirm the requested permission profile"), { code: "unsupported_scope" });
-    if (threadResponse.model && job.request.model && threadResponse.model !== job.request.model) {
+    if (parameters.permissions && threadResponse.activePermissionProfile?.id !== parameters.permissions) throw Object.assign(new Error("Codex did not confirm the selected permission profile"), { code: "unsupported_scope" });
+    const modelMismatch = threadResponse.model && job.request.model && threadResponse.model !== job.request.model;
+    await update((task) => {
+      if (!modelMismatch) {
+        task.threadId = threadId;
+        if (desktopThread) task.desktopThread = true;
+      }
+      if (task.threadId === threadId) task.permissionProfileOverride = permissionProfile ?? null;
+    });
+    if (modelMismatch) {
       throw Object.assign(new Error("Requested model " + job.request.model + ", but Codex selected " + threadResponse.model + "."), {code:"model_mismatch"});
     }
-    await update((task) => {
-      task.threadId = threadId;
-      if (desktopThread) task.desktopThread = true;
-    });
     server = net.createServer((socket) => {
       socket.setEncoding("utf8");
       let buffer = "";
@@ -168,10 +178,11 @@ export async function runWorker({ context, taskId, jobId }) {
               if (cancelling) throw Object.assign(new Error("This turn is being cancelled."), {code:"turn_changed"});
               output = await inbox.respond(request);
             } else if (request.operation === "steer") {
+              const prompt = request.prompt ?? request.userText;
               const response = await client.request("turn/steer", { threadId, expectedTurnId: activeTurn,
-                clientUserMessageId: request.requestId, input: [{ type: "text", text: `Host clarification within the current ${job.phase} phase only. Keep the same goal and permissions; if this changes the goal or scope, stop and request fresh alignment. ${job.phase === "alignment" ? "This remains one read-only alignment round; do not accept alignment or execute the task." : ""}\nAccepted or proposed brief: ${JSON.stringify(job.request.brief)}\nClarification: ${request.userText}`, text_elements: [] }] });
+                clientUserMessageId: request.requestId, input: [{ type: "text", text: prompt, text_elements: [] }] });
               if (response.turnId !== activeTurn) throw Object.assign(new Error("Steer receipt names another turn"), { code: "protocol_mismatch" });
-              supplements.push({ requestId: request.requestId, userText: request.userText, turnId: activeTurn });
+              supplements.push({ requestId: request.requestId, userText: request.userText ?? prompt, ...(request.prompt !== undefined ? { prompt } : {}), turnId: activeTurn });
               output = { ok: true, controlAccepted: true, turnId: response.turnId };
             } else if (request.operation === "cancel") {
               cancelling = true;
@@ -230,8 +241,8 @@ export async function runWorker({ context, taskId, jobId }) {
     });
     const describeDeliverable = job.phase === "alignment" && !job.request.brief.access;
     const turnRequest = client.request("turn/start", { threadId, cwd,
-      permissions: connected.profileId,
-      input: [{ type: "text", text: buildPrompt(job.request, job.workflow, { threadId: initial.task.threadId, cwd }), text_elements: [] }],
+      ...(permissionProfile ? { permissions: permissionProfile } : {}),
+      input: [{ type: "text", text: job.request.prompt ?? job.request.question ?? job.request.userText, text_elements: [] }],
       ...(describeDeliverable ? {outputSchema: planOutputSchema} : {}),
       ...(job.request.effort ? { effort: job.request.effort } : {}) });
     const response = await Promise.race([turnRequest, completion.then(() => ({ turn: finalTurn }))]);
@@ -242,14 +253,13 @@ export async function runWorker({ context, taskId, jobId }) {
     await Promise.race([completion, client.exitPromise.then(() => { throw client.exitError ?? Object.assign(new Error("Executor disconnected before a terminal event"), { code: "outcome_unknown" }); })]);
     await updates;
     if (client.exitError) throw client.exitError;
-    // The originating worker holds Codex's write lock for the duration of the turn.
-    // Save portable settings only once it ends and close before publishing completion.
+    // Save the desktop working directory once the turn ends.
     const desktopResume = desktopThread
       ? await checkpointDesktopThread(client, threadId, context.worktreeRoot, desktopSettingsUpdated)
       : null;
-    const differences = writable
+    const differences = isolatedCopy
       ? applyWorkspace(context.worktreeRoot, cwd, baseline, paths, finalTurn.status === "completed" && !cancelling, path.join(directory, "apply-journal.json"), exactFile)
-      : { changes: [], applied: [], conflicts: [] };
+      : { changes: [], applied: [], conflicts: [], ...(writable ? { tracked: false } : {}) };
     if (cancelling && finalTurn.status === "completed" && differences.changes.length) {
       differences.applyError = { code: "writeback_cancelled", message: "Codex completed during cancellation. Its changes remain in the isolated workspace." };
     }
@@ -283,27 +293,27 @@ export async function runWorker({ context, taskId, jobId }) {
         }
       }
     }
-    if (desktopThread) {
-      await client.close(5000);
-      if (client.exitError) {
-        desktopResume.ready = false;
-        desktopResume.error ??= client.exitError.message;
-      }
-      client = null;
+    // Every host can start another round as soon as this job becomes terminal.
+    // Wait for Codex to release its session writer before publishing the result.
+    await client.close(5000);
+    if (desktopResume && client.exitError) {
+      desktopResume.ready = false;
+      desktopResume.error ??= client.exitError.message;
     }
+    client = null;
     const result = { schemaVersion: 1, taskId, jobId, threadId, turnId: activeTurn, status,
       ...reply, evidence, phase: job.phase, brief: job.request.brief,
       ...(emptyAlignment ? { error: { code: "alignment_empty", message: "The alignment turn returned no substantive answer" } } : {}),
       differences, workflow: job.workflow, supplements, decisions: inbox.history, executorError: finalTurn.error ?? null,
       ...(desktopResume ? { desktopResume } : {}),
-      executionConfiguration: { version: 1, cwd, profileId: connected.profileId, policy: connected.policy, scopeEvidence,
+      executionConfiguration: { version: 2, cwd,
+        requestedPermissionProfile: permissionProfile ?? null, profileId: threadResponse.activePermissionProfile?.id ?? null,
         requestedModel: job.request.model ?? null, threadModel: threadResponse.model ?? null,
         requestedEffort: job.request.effort ?? null,
         effectiveModel, modelReroutes,
         approvalPolicy: threadResponse.approvalPolicy ?? null,
         approvalsReviewer: threadResponse.approvalsReviewer ?? null,
-        sourceWorktree: context.worktreeRoot, isolatedCopy: writable, gitMetadata: !writable,
-        shellEnvironment: { inherit: "none", includeOnly: ["PATH", "HOME"] }, configuredMcp: "disabled" },
+        sourceWorktree: context.worktreeRoot, isolatedCopy, gitMetadata: !isolatedCopy },
       rawEventsRef: path.join(directory, "events.jsonl"), completedAt: new Date().toISOString() };
     atomicJson(path.join(directory, "result.json"), result);
     await update((task, current, state) => {
@@ -326,6 +336,10 @@ export async function runWorker({ context, taskId, jobId }) {
     inbox.close();
     signalTurn(null);
     await updates.catch(() => {});
+    if (client) {
+      await client.close(5000);
+      client = null;
+    }
     await update((task, current, state) => {
       if (terminal(current)) return;
       const rejectedBeforeTurn = [-32601, -32602].includes(error.rpcCode) && !activeTurn;
@@ -335,7 +349,7 @@ export async function runWorker({ context, taskId, jobId }) {
       current.pendingDecisions = [];
       if (!unknown) {
         const result = { schemaVersion: 1, taskId, jobId, threadId, turnId: activeTurn, status: "failed", error: current.error,
-          workflow: job.workflow, differences: { changes: [], applied: [], conflicts: [] } };
+          workflow: job.workflow, differences: { changes: [], applied: [], conflicts: [], ...(writable && !isolatedCopy ? { tracked: false } : {}) } };
         atomicJson(path.join(directory, "result.json"), result);
         current.status = "failed";
         current.resultVersion = digest(result);

@@ -74,7 +74,7 @@ test("a completion event recovers a missing turn/start receipt without replay", 
 
 test("background user edits prevent all authorized return writes", async (t) => {
   const context = fixture(t);
-  const job = await runAligned({ operation: "start", requestId: "cas", userText: "SLOW WRITE", access: { mode: "workspace-write", paths: ["allowed.txt"] }, background: true }, context);
+  const job = await runAligned({ operation: "start", requestId: "cas", userText: "SLOW WRITE", isolatedWorkspace: true, access: { mode: "workspace-write", paths: ["allowed.txt"] }, background: true }, context);
   await waitTurn(job, context);
   fs.writeFileSync(path.join(context.worktreeRoot, "allowed.txt"), "new user edit\n");
   const done = await executeOperation({ operation: "wait", taskId: job.taskId, jobId: job.jobId, timeoutMs: 5000 }, context);
@@ -168,7 +168,7 @@ async function crashBeforeDispatch(t, context, requestId) {
   const marker = path.join(blockedBin, "claimed");
   installDelegationCodex(blockedBin);
   const executable = path.join(blockedBin, "codex");
-  fs.writeFileSync(executable, fs.readFileSync(executable, "utf8").replace('case "command/exec": reply(', `case "command/exec": fs.writeFileSync(${JSON.stringify(marker)}, "claimed"); break; case "unused-command/exec": reply(`));
+  fs.writeFileSync(executable, fs.readFileSync(executable, "utf8").replace('case "thread/resume": thread =', `case "thread/resume": fs.writeFileSync(${JSON.stringify(marker)}, "claimed"); break; case "unused-thread/resume": thread =`));
   const previousPath = process.env.PATH;
   let job;
   try {
@@ -176,7 +176,7 @@ async function crashBeforeDispatch(t, context, requestId) {
     job = await executeOperation(request, context);
   } finally { process.env.PATH = previousPath; }
   for (let i = 0; i < 300 && !fs.existsSync(marker); i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(fs.existsSync(marker), true, "Worker reached the pre-dispatch sandbox probe");
+  assert.equal(fs.existsSync(marker), true, "Worker reached thread resume before turn dispatch");
   const state = JSON.parse(fs.readFileSync(path.join(context.stateRoot, "state.json")));
   const current = state.tasks[job.taskId].jobs.find(entry => entry.jobId === job.jobId);
   assert.equal(current.workerClaimed, true);

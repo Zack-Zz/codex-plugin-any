@@ -6,7 +6,7 @@ user-invocable: false
 
 # GPT-5.4 Prompting
 
-Use this skill to prepare a brief for `delegate-to-codex` in the original host conversation. Prompt structure does not replace either alignment round, user answers, accepted scope or host result assessment.
+Use this skill to compose host-authored prompts for `delegate-to-codex` in the original host conversation. Write a top-level `prompt` for each alignment round, execution, follow-up and steering message; supplied prompts are sent verbatim. Select guidance for the actual task and current phase, including read-only intent or permitted writes and useful prior answers. Prompt structure does not replace either alignment round, user answers, accepted scope or host result assessment.
 
 Prompt Codex like an operator, not a collaborator. Keep prompts compact and block-structured with XML tags. State the task, the output contract, the follow-through defaults, and the small set of extra constraints that matter.
 
@@ -31,8 +31,8 @@ When to add blocks:
 - Write-capable tasks: add `action_safety` so Codex stays narrow and avoids unrelated refactors.
 
 How to choose prompt shape:
-- For local git review, preserve the review-target helper result and focus in the shared alignment brief. Use read-only access and request evidence for concrete findings; adversarial review also challenges design and assumptions.
-- For diagnosis, planning, research or implementation, pass this compact task contract through the shared alignment brief, then start only the accepted version.
+- For local git review, preserve the review-target helper result and focus in the shared alignment brief. State the read-only task intent in the prompt and request evidence for concrete findings; adversarial review also challenges design and assumptions.
+- For diagnosis, planning, research or implementation, keep the task goal and acceptance checks in the shared alignment brief, compose a prompt for each phase and start only the accepted scope.
 - Use the shared followup/continue protocol for the exact owned taskId and jobId. Never infer the latest repository thread. Preserve workflow and alignment requirements for any new work.
 
 Working rules:

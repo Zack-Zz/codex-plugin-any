@@ -1,6 +1,6 @@
 # Default host workflow
 
-Discuss the goal in the current conversation. Carry the user's chosen approach, constraints, scope and concrete acceptance checks into the handoff.
+Discuss the goal in the current conversation. Carry the user's chosen approach, constraints, scope and concrete acceptance checks into the handoff. The host uses this guidance to write each top-level `prompt` for alignment, execution, follow-up and steering. Include the current phase, read-only intent or allowed write scope and useful prior answers. Supplied prompts are sent verbatim; this workflow is not appended by the runtime.
 
 **Restatement.** Ask Codex to explain the intended outcome, affected scope, exclusions, assumptions and completion evidence. Compare its answer against the conversation. If it proposes fixing both findings 2 and 3 when only finding 3 was authorized, correct that exact point and ask again.
 
@@ -12,7 +12,7 @@ Discuss the goal in the current conversation. Carry the user's chosen approach, 
 
 **Delivery.** Answer the original question in the host's own words. Lead with the decision or observable behavior, preserve the original finding numbers, distinguish measurements from inferences, and explain what remains unverified. Preserve the raw Codex response for audit.
 
-Projects may specialize the questions, require more alignment rounds, select validation evidence and choose a reply format. The delegated prompt and selected target determine the work. Codex retains its native approval policy; the current host handles the pending decision relay.
+Projects may specialize the questions, require more alignment rounds, select validation evidence and choose a reply format. The delegated prompt and selected target determine the authorized work. Keep structured alignment responses and plan fields in the alignment prompts. By default execution uses the original worktree and native Codex permissions. Only an explicit request selects `brief.isolatedWorkspace: true` or an existing native `brief.permissionProfile`; selected paths and read-only intent are not an operating-system access boundary. Direct writes can remain after an error or cancellation and are not automatically rolled back. Codex retains its native approval policy; the current host handles the pending decision relay.
 
 ## Pending decisions and settings
 
