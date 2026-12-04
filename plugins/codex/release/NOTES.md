@@ -1,5 +1,15 @@
 # Release notes / 发布说明
 
+## 1.0.2
+
+### English
+
+- Added a plugin icon showing the conversation, Codex terminal, and host review. All three installers include the same image. The ZCode marketplace entry, Antigravity logo, Claude directory metadata, and plugin READMEs reference it.
+
+### 中文
+
+- 新增插件图标，用对话气泡、Codex 终端和验收勾表示派单、执行与验收。三个宿主的安装包内均包含同一张图标，ZCode 市场条目、Antigravity 插件标志、Claude 目录元数据及插件说明均已引用。
+
 ## 1.0.1
 
 ### English

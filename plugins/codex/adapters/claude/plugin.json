@@ -1,4 +1,5 @@
 {
   "description": "Coordinate local Codex tasks from Claude Code, review the evidence, and continue the same task.",
+  "icon": "./assets/codex-plugin-any.png",
   "license": "Apache-2.0"
 }

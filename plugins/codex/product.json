@@ -2,7 +2,7 @@
   "schema_version": 2,
   "product_id": "codex-plugin-any",
   "display_name": "Codex Plugin Any",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "repository": "https://github.com/Zack-Zz/codex-plugin-any",
   "license": "Apache-2.0",
   "publisher": {
@@ -14,6 +14,12 @@
     "zcode",
     "antigravity"
   ],
+  "host_listings": {
+    "zcode": {
+      "icon_path": "assets/codex-plugin-any.png",
+      "icon_url": "https://raw.githubusercontent.com/Zack-Zz/codex-plugin-any/d50db8c2c642cd46794e12050d2b1f43fc015d90/plugins/codex/assets/codex-plugin-any.png"
+    }
+  },
   "core_skills": [
     "delegate-to-codex"
   ],

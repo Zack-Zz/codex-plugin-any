@@ -2,6 +2,8 @@
 
 English | [简体中文](README.zh-CN.md)
 
+<img src="plugins/codex/assets/codex-plugin-any.png" width="80" alt="Codex Plugin Any icon" />
+
 Discuss and plan in Claude Code, ZCode or Antigravity. Delegate work to local Codex in a specific Git worktree and have the same host check the result. The shared skill is **delegate-to-codex**. Claude also includes the upstream review, rescue, transfer and optional stop-review commands.
 
 ## Installation

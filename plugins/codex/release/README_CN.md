@@ -2,6 +2,8 @@
 
 [English](README.md) | 简体中文
 
+<img src="assets/codex-plugin-any.png" width="80" alt="Codex Plugin Any 插件图标" />
+
 在 Claude Code、ZCode 或 Antigravity 里讨论和编排，由本机 Codex 在指定 Git 工作树执行，再由同一宿主验收。公共技能名为 **delegate-to-codex**。Claude 包同时提供上游的审查、rescue、会话导入和可选 Stop 审查命令。
 
 ## 安装

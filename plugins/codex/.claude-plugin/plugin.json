@@ -1,5 +1,6 @@
 {
   "name": "codex-plugin-any",
+  "icon": "./assets/codex-plugin-any.png",
   "description": "Delegate to local Codex and review results in the host conversation.",
   "author": {
     "name": "Zack-Zz"

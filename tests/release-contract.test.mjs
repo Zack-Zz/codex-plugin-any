@@ -8,6 +8,19 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
+test("the three host presentations reference the same packaged icon", () => {
+  const plugin = path.join(root, "plugins/codex");
+  const readManifest = file => JSON.parse(fs.readFileSync(path.join(plugin, file), "utf8"));
+  const product = readManifest("product.json");
+  const listing = product.host_listings?.zcode;
+  assert.ok(listing, "ZCode needs a marketplace icon");
+  const asset = listing.icon_path;
+  assert.ok(product.resources.some(resource => resource.source === asset && resource.target === asset));
+  assert.equal(readManifest("adapters/claude/plugin.json").icon, "./" + asset);
+  assert.equal(readManifest("adapters/antigravity/plugin.json").logo, asset);
+  assert.ok(new URL(listing.icon_url).pathname.endsWith("/plugins/codex/" + asset));
+});
+
 test("the source provides a main-only release workflow and registers only verified stable releases", () => {
   const dir = path.join(root, ".github/workflows");
   const workflows = fs.readdirSync(dir).map(file => fs.readFileSync(path.join(dir,file),"utf8"));

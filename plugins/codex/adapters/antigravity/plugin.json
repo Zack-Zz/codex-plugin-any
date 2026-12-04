@@ -1,5 +1,6 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "logo": "assets/codex-plugin-any.png",
   "description": "Delegate work to local Codex and assess the evidence in your Antigravity conversation.",
   "repository": "https://github.com/Zack-Zz/codex-plugin-any",
   "license": "Apache-2.0",
