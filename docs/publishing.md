@@ -97,11 +97,18 @@ does not confirm them. Check:
 - Source `plugin-release` and central `plugin-marketplace` have the intended
   branch restrictions and required reviewers. Check the acting account's dispatch
   permission and who can approve pending deployments.
-- A GitHub App is installed on central `Zack-Zz/ai-code` with Actions write
-  permission. Source Actions variable `MARKETPLACE_APP_ID` and secret
-  `MARKETPLACE_APP_PRIVATE_KEY` are available to the protected source
-  `plugin-release` jobs. The workflow mints a short-lived token scoped to
-  `ai-code`; the source `GITHUB_TOKEN` alone cannot dispatch to another repository.
+- Install a GitHub App on central `Zack-Zz/ai-code` with repository Actions
+  read and write access. In source `Zack-Zz/codex-plugin-any`, set the repository
+  Actions variable `MARKETPLACE_APP_ID` to the **Client ID** shown in the App's
+  General settings. Add the matching PEM as the Actions secret
+  `MARKETPLACE_APP_PRIVATE_KEY` in the source `plugin-release` environment.
+  The workflow mints a short-lived token scoped to `ai-code`. The source
+  `GITHUB_TOKEN` is scoped to its own repository.
+- When the Client ID or private key is missing, the source workflow publishes
+  the GitHub Release and skips automatic marketplace registration. The run
+  summary lists the verified inputs for manual registration. If both settings
+  are present and token creation or dispatch fails, the notification job reports
+  that failure.
 - Central `distribution.json` registers `codex-plugin-any`, source repository,
   `plugins/codex`, the three hosts and the exact toolchain revision.
 
@@ -129,9 +136,11 @@ Marketplace is a separate service.
 2. `operation=publish` runs the same checks, uses protected `plugin-release`,
    creates/reuses the immutable `codex-plugin-any/vVERSION` tag and Release, then
    reads back all public attachment bytes.
-3. A stable Release triggers `notify-marketplace`, also in `plugin-release`, to
-   dispatch central **Register external plugin release** on main. Preview
-   publication ends at the Release and never updates the stable marketplace.
+3. A stable Release starts `notify-marketplace` in `plugin-release`. When the
+   App is configured, the job dispatches **Register external plugin release** on
+   central main. Otherwise the run summary provides the manual registration
+   inputs. Preview publication ends at the Release and never updates the stable
+   marketplace.
 4. Follow the central run through read-only planning and protected
    `plugin-marketplace` deployment. The notification job observes for 120 seconds;
    a successful source run can still report market registration pending. Read

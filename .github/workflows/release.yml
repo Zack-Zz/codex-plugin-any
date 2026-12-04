@@ -234,18 +234,49 @@ jobs:
         with:
           name: plugin-publication-${{ github.run_id }}
           path: ${{ runner.temp }}/publication
+      - name: Check marketplace App configuration
+        id: marketplace_app
+        shell: bash
+        env:
+          MARKETPLACE_APP_ID: ${{ vars.MARKETPLACE_APP_ID }}
+          MARKETPLACE_APP_PRIVATE_KEY: ${{ secrets.MARKETPLACE_APP_PRIVATE_KEY }}
+        run: |
+          configured=true
+          if [[ -z "$MARKETPLACE_APP_ID" ]]; then
+            echo '::warning::Automatic marketplace registration skipped. Set the source Actions variable MARKETPLACE_APP_ID to the GitHub App Client ID.'
+            configured=false
+          fi
+          if [[ -z "$MARKETPLACE_APP_PRIVATE_KEY" ]]; then
+            echo '::warning::Automatic marketplace registration skipped. Set the Actions secret MARKETPLACE_APP_PRIVATE_KEY in the source plugin-release environment.'
+            configured=false
+          fi
+          printf 'configured=%s\n' "$configured" >> "$GITHUB_OUTPUT"
       - name: Mint a short-lived central dispatch token
+        if: ${{ steps.marketplace_app.outputs.configured == 'true' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:
-          # GitHub accepts the numeric App ID as the JWT issuer.
+          # Keep the existing variable name for reruns of published versions.
           client-id: ${{ vars.MARKETPLACE_APP_ID }}
           private-key: ${{ secrets.MARKETPLACE_APP_PRIVATE_KEY }}
           owner: Zack-Zz
           repositories: ai-code
           permission-actions: write
       - name: Register the verified Release
+        if: ${{ steps.marketplace_app.outputs.configured == 'true' }}
         env:
           MARKETPLACE_DISPATCH_TOKEN: ${{ steps.app.outputs.token }}
           MARKETPLACE_RUNNER_MODE: ${{ inputs.runner_mode }}
         run: python3 .github/scripts/notify_marketplace.py "$RUNNER_TEMP/publication/publish-result.json" --observe-seconds 120
+      - name: Show manual marketplace registration inputs
+        if: ${{ steps.marketplace_app.outputs.configured == 'false' }}
+        env:
+          MARKETPLACE_RUNNER_MODE: ${{ inputs.runner_mode }}
+        shell: bash
+        run: |
+          inputs=$(python3 .github/scripts/notify_marketplace.py "$RUNNER_TEMP/publication/publish-result.json" --preview)
+          {
+            printf '%s\n\n' '### ai-code marketplace registration skipped'
+            printf '%s\n\n' 'The GitHub Release is public. Use these verified inputs in [Register external plugin release](https://github.com/Zack-Zz/ai-code/actions/workflows/register-external-release.yml).'
+            printf '%s\n%s\n%s\n' '```json' "$inputs" '```'
+          } >> "$GITHUB_STEP_SUMMARY"

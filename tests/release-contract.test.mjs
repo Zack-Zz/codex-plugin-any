@@ -33,6 +33,40 @@ test("the source provides a main-only release workflow and registers only verifi
   assert.match(release, /publish_release\.py/);
 });
 
+test("marketplace notification skips token creation when an App setting is missing", t => {
+  const release = fs.readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8");
+  const step = release.match(/- name: Check marketplace App configuration\n([\s\S]*?)(?=\n      - name: Mint a short-lived central dispatch token)/);
+  assert.ok(step, "Validate App settings before requesting a token");
+  assert.match(step[1], /MARKETPLACE_APP_ID: \$\{\{ vars\.MARKETPLACE_APP_ID \}\}/);
+  assert.match(step[1], /MARKETPLACE_APP_PRIVATE_KEY: \$\{\{ secrets\.MARKETPLACE_APP_PRIVATE_KEY \}\}/);
+  const script = step[1].split("        run: |\n")[1];
+  const clientId = "test-client-id";
+  const privateKey = "test-private-key";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "market-app-config-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const outputFile = path.join(dir, "output");
+  for (const [env, missing] of [
+    [{}, ["MARKETPLACE_APP_ID", "MARKETPLACE_APP_PRIVATE_KEY"]],
+    [{MARKETPLACE_APP_ID: clientId}, ["MARKETPLACE_APP_PRIVATE_KEY"]],
+    [{MARKETPLACE_APP_PRIVATE_KEY: privateKey}, ["MARKETPLACE_APP_ID"]],
+    [{MARKETPLACE_APP_ID: clientId, MARKETPLACE_APP_PRIVATE_KEY: privateKey}, []]
+  ]) {
+    fs.writeFileSync(outputFile, "");
+    const result = spawnSync("bash", ["-c", script], {
+      env: { ...env, GITHUB_OUTPUT: outputFile }, encoding: "utf8"
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(outputFile, "utf8"), `configured=${missing.length === 0}\n`);
+    const output = result.stdout + result.stderr;
+    assert.deepEqual(output.match(/MARKETPLACE_APP_(?:ID|PRIVATE_KEY)/g) ?? [], missing);
+    assert.ok(!output.includes(clientId) && !output.includes(privateKey));
+  }
+  assert.match(release, /name: Mint a short-lived central dispatch token\n\s+if: \$\{\{ steps\.marketplace_app\.outputs\.configured == 'true' \}\}/);
+  assert.match(release, /name: Register the verified Release\n\s+if: \$\{\{ steps\.marketplace_app\.outputs\.configured == 'true' \}\}/);
+  assert.match(release, /name: Show manual marketplace registration inputs\n\s+if: \$\{\{ steps\.marketplace_app\.outputs\.configured == 'false' \}\}/);
+  assert.match(release, /repositories: ai-code\n\s+permission-actions: write/);
+});
+
 test("market notification derives the central request from a verified immutable receipt", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "market-notify-"));
   t.after(() => fs.rmSync(dir, {recursive:true,force:true}));

@@ -79,10 +79,14 @@ python3 scripts/check-packages.py --tools /固定版本ai-code绝对路径
 - 两仓 Actions 已开启，当前 workflow 已在 main。
 - 源仓 `plugin-release`、中央 `plugin-marketplace` 的分支限制和 required reviewers，
   操作账号能否调度，以及谁能批准待部署作业。
-- GitHub App 已安装到中央 `Zack-Zz/ai-code`，具有 Actions 写权限。源仓 Actions
-  变量 `MARKETPLACE_APP_ID` 与密钥 `MARKETPLACE_APP_PRIVATE_KEY` 对受保护的
-  `plugin-release` 作业可用。workflow 运行时生成只面向 `ai-code` 的短期令牌；
-  源仓 `GITHUB_TOKEN` 本身不能调度另一仓库。
+- 将 GitHub App 安装到中央 `Zack-Zz/ai-code`，授予仓库 Actions 读写权限。源仓
+  `Zack-Zz/codex-plugin-any` 的仓库级 Actions 变量 `MARKETPLACE_APP_ID` 填 App
+  的 General 设置页显示的 **Client ID**。将对应 PEM 存为源仓 `plugin-release`
+  环境下的 Actions secret `MARKETPLACE_APP_PRIVATE_KEY`。工作流生成只面向
+  `ai-code` 的短期令牌。源仓 `GITHUB_TOKEN` 的授权范围是源仓自身。
+- 缺少 Client ID 或私钥时，工作流照常公开 GitHub Release，并跳过自动市场登记。
+  运行摘要会列出经验证的手动登记字段。如果两项均已配置，申请令牌或调度失败时，
+  通知作业会报告具体失败。
 - 中央 `distribution.json` 已登记 `codex-plugin-any`、源仓、`plugins/codex`、三个
   宿主和确切工具提交。
 
@@ -104,8 +108,9 @@ Agent 在用户授权内准备和启动；配置环境审核人时，由有资�
    或市场。
 2. `operation=publish` 执行相同检查，通过 `plugin-release` 创建/复用不可变
    `codex-plugin-any/vVERSION` 标签和 Release，并逐件回读公开附件。
-3. 正式 Release 由同样受 `plugin-release` 保护的 `notify-marketplace` 调度中央
-   main 的 **Register external plugin release**。preview 到公开 Release 为止。
+3. 正式 Release 公开后运行受 `plugin-release` 保护的 `notify-marketplace`。GitHub App
+   已配置时，该作业调度中央 main 的 **Register external plugin release**。缺配置时，
+   运行摘要提供手动登记字段。preview 到公开 Release 为止。
 4. 跟进中央只读 plan 和受 `plugin-marketplace` 保护的 deploy。通知仅观察 120 秒，
    源仓运行成功时，市场仍可能 pending；读取中央终态和最终市场记录后再说登记完成。
 
