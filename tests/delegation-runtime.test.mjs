@@ -62,6 +62,19 @@ test("same thread continuation snapshots workflow and reconfigures each turn", a
   assert.equal(acknowledged.delivery.outcome, "delivered");
 });
 
+test("Antigravity reports an unavailable desktop handoff without losing completed delegation output", async (t) => {
+  const context = { ...fixture(t), hostId: "antigravity" };
+  process.env.CPA_FIXTURE_CHECKPOINT_ERROR = "1";
+  t.after(() => { delete process.env.CPA_FIXTURE_CHECKPOINT_ERROR; });
+  const alignment = await executeOperation({ operation: "align", requestId: "desktop-checkpoint-failure",
+    prompt: "Review the current file scope", directory: context.worktreeRoot, timeoutMs: 5000 }, context);
+  assert.equal(alignment.status, "completed", JSON.stringify(alignment));
+  assert.equal(alignment.desktopResume?.ready, false);
+  assert.match(alignment.desktopResume.error, /settings are unavailable/);
+  const result = await executeOperation({ operation: "result", taskId: alignment.taskId, jobId: alignment.jobId }, context);
+  assert.ok(result.result.output.length > 0);
+});
+
 test("only authorized isolated differences return and existing user edits survive", async (t) => {
   const context = fixture(t);
   fs.writeFileSync(path.join(context.worktreeRoot, "allowed.txt"), "before\n");

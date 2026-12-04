@@ -279,7 +279,7 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
     this.notify("initialized", {});
   }
 
-  async close() {
+  async close(gracePeriodMs = 50) {
     if (this.closed) {
       await this.exitPromise;
       return;
@@ -309,7 +309,7 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
             this.proc.kill("SIGTERM");
           }
         }
-      }, 50).unref?.();
+      }, gracePeriodMs).unref?.();
     }
 
     await this.exitPromise;

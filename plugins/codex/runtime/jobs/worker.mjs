@@ -9,6 +9,32 @@ import { buildPrompt, connectExecutor, threadParameters, verifyExecutorScope } f
 import { createDecisionInbox } from "./decision-inbox.mjs";
 import { planOutputSchema, planningReply } from "./task-prompt.mjs";
 
+const desktopProfile = ":read-only";
+
+async function waitForDesktopStep(work, timeoutMessage) {
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(timeoutMessage)), 5000);
+    });
+    return await Promise.race([timeout, work]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function checkpointDesktopThread(client, threadId, cwd, settingsUpdated) {
+  try {
+    await waitForDesktopStep(Promise.all([
+      client.request("thread/settings/update", { threadId, cwd, permissions: desktopProfile }),
+      settingsUpdated
+    ]), "Codex did not confirm the desktop session settings");
+    return { profile: desktopProfile, ready: true };
+  } catch (error) {
+    return { profile: desktopProfile, ready: false, error: error.message };
+  }
+}
+
 export async function runWorker({ context, taskId, jobId }) {
   const update = (callback) => transact(context.stateRoot, (state) => {
     const task = ownedTask(state, context, taskId);
@@ -36,6 +62,9 @@ export async function runWorker({ context, taskId, jobId }) {
   let cancelling = false;
   const awaitingTurn = new Map();
   let threadId = initial.task.threadId;
+  const desktopThread = context.hostId === "antigravity" && (!threadId || initial.task.desktopThread === true);
+  let confirmDesktopSettings;
+  const desktopSettingsUpdated = desktopThread ? new Promise(resolve => { confirmDesktopSettings = resolve; }) : null;
   let finalTurn = null;
   let resolveCompletion;
   let updates = Promise.resolve();
@@ -66,10 +95,16 @@ export async function runWorker({ context, taskId, jobId }) {
     const scopeEvidence = await verifyExecutorScope(connected, cwd, taskDirectory, job.request.access.mode);
     client.setNotificationHandler((message) => {
       fs.appendFileSync(path.join(directory, "events.jsonl"), `${JSON.stringify(message)}\n`, { mode: 0o600 });
-      // Keep late notifications in the raw log. The first terminal event settles this turn.
+      const eventThread = message.params?.threadId;
+      if (eventThread === threadId && confirmDesktopSettings && message.method === "thread/settings/updated") {
+        const settings = message.params.threadSettings;
+        if (settings?.activePermissionProfile?.id === desktopProfile && settings.cwd === context.worktreeRoot) {
+          confirmDesktopSettings();
+        }
+      }
+      // Keep late turn notifications in the raw log. The first terminal event settles this turn.
       if (finalTurn) return;
       events.push(message);
-      const eventThread = message.params?.threadId;
       if (eventThread !== threadId) return;
       if (message.method === "serverRequest/resolved") {
         awaitingTurn.delete(message.params.requestId);
@@ -109,7 +144,10 @@ export async function runWorker({ context, taskId, jobId }) {
     if (threadResponse.model && job.request.model && threadResponse.model !== job.request.model) {
       throw Object.assign(new Error("Requested model " + job.request.model + ", but Codex selected " + threadResponse.model + "."), {code:"model_mismatch"});
     }
-    await update((task) => { task.threadId = threadId; });
+    await update((task) => {
+      task.threadId = threadId;
+      if (desktopThread) task.desktopThread = true;
+    });
     server = net.createServer((socket) => {
       socket.setEncoding("utf8");
       let buffer = "";
@@ -204,6 +242,11 @@ export async function runWorker({ context, taskId, jobId }) {
     await Promise.race([completion, client.exitPromise.then(() => { throw client.exitError ?? Object.assign(new Error("Executor disconnected before a terminal event"), { code: "outcome_unknown" }); })]);
     await updates;
     if (client.exitError) throw client.exitError;
+    // The originating worker holds Codex's write lock for the duration of the turn.
+    // Save portable settings only once it ends and close before publishing completion.
+    const desktopResume = desktopThread
+      ? await checkpointDesktopThread(client, threadId, context.worktreeRoot, desktopSettingsUpdated)
+      : null;
     const differences = writable
       ? applyWorkspace(context.worktreeRoot, cwd, baseline, paths, finalTurn.status === "completed" && !cancelling, path.join(directory, "apply-journal.json"), exactFile)
       : { changes: [], applied: [], conflicts: [] };
@@ -218,14 +261,45 @@ export async function runWorker({ context, taskId, jobId }) {
     const reply = describeDeliverable ? planningReply(text) : {output: text};
     const emptyAlignment = job.phase === "alignment" && !reply.output.trim();
     const status = finalTurn.status === "interrupted" ? "cancelled" : finalTurn.status === "completed" && !differences.conflicts.length && !differences.applyError && !emptyAlignment ? "completed" : "failed";
+    const modelReroutes = events.filter(event => event.method === "model/rerouted" &&
+      event.params?.threadId === threadId && event.params.turnId === activeTurn).map(event => event.params);
+    const effectiveModel = modelReroutes.at(-1)?.toModel ?? threadResponse.model ?? null;
+    const previousTitle = initial.task.desktopTitle;
+    let desktopTitle;
+    if (desktopResume?.ready && status === "completed" && effectiveModel) {
+      const goal = job.request.brief.goal.replace(/\s+/gu, " ").trim();
+      const title = `${effectiveModel} · ${Array.from(goal).slice(0, 90).join("")}`;
+      if (title !== previousTitle) {
+        try {
+          const current = previousTitle ? await waitForDesktopStep(client.request("thread/read", { threadId, includeTurns: false }),
+            "Codex did not return the current conversation title") : null;
+          if (!previousTitle || current?.thread?.name === previousTitle) {
+            await waitForDesktopStep(client.request("thread/name/set", { threadId, name: title }),
+              "Codex did not confirm the updated conversation title");
+            desktopTitle = title;
+          }
+        } catch (error) {
+          desktopResume.titleError = error.message;
+        }
+      }
+    }
+    if (desktopThread) {
+      await client.close(5000);
+      if (client.exitError) {
+        desktopResume.ready = false;
+        desktopResume.error ??= client.exitError.message;
+      }
+      client = null;
+    }
     const result = { schemaVersion: 1, taskId, jobId, threadId, turnId: activeTurn, status,
       ...reply, evidence, phase: job.phase, brief: job.request.brief,
       ...(emptyAlignment ? { error: { code: "alignment_empty", message: "The alignment turn returned no substantive answer" } } : {}),
       differences, workflow: job.workflow, supplements, decisions: inbox.history, executorError: finalTurn.error ?? null,
+      ...(desktopResume ? { desktopResume } : {}),
       executionConfiguration: { version: 1, cwd, profileId: connected.profileId, policy: connected.policy, scopeEvidence,
         requestedModel: job.request.model ?? null, threadModel: threadResponse.model ?? null,
         requestedEffort: job.request.effort ?? null,
-        modelReroutes: events.filter(event => event.method === "model/rerouted" && event.params?.threadId === threadId && event.params.turnId === activeTurn).map(event => event.params),
+        effectiveModel, modelReroutes,
         approvalPolicy: threadResponse.approvalPolicy ?? null,
         approvalsReviewer: threadResponse.approvalsReviewer ?? null,
         sourceWorktree: context.worktreeRoot, isolatedCopy: writable, gitMetadata: !writable,
@@ -233,6 +307,8 @@ export async function runWorker({ context, taskId, jobId }) {
       rawEventsRef: path.join(directory, "events.jsonl"), completedAt: new Date().toISOString() };
     atomicJson(path.join(directory, "result.json"), result);
     await update((task, current, state) => {
+      if (desktopTitle) task.desktopTitle = desktopTitle;
+      if (desktopResume) current.desktopResume = desktopResume;
       current.pendingDecisions = [];
       current.status = status;
       current.resultVersion = digest(result);

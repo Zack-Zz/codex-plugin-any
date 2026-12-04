@@ -59,6 +59,7 @@ function reconcile(task, job, state, context) {
         job.resultVersion = digest(result);
         job.completedAt = result.completedAt ?? null;
         job.outcomeUnknown = false;
+        if (result.desktopResume) job.desktopResume = result.desktopResume;
         job.error = result.error ?? (result.differences?.conflicts?.length ? { code: "scope_conflict", message: "Worktree changed; differences were not applied" } : result.differences?.applyError ?? null);
         if (task.activeJobId === job.jobId) task.activeJobId = null;
         const key = digest(context.worktreeRoot);

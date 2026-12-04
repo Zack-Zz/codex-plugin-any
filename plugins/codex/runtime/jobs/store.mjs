@@ -75,5 +75,6 @@ export function receipt(task, job, requestId = null) {
     pendingDecisions: terminal(job) || job.outcomeUnknown || job.cancellation === "interrupt_requested" ? [] : job.pendingDecisions ?? [],
     assessment: !task.activeJobId && task.jobs.at(-1)?.jobId === job.jobId ? job.assessment ?? null : null,
     workflow: job.workflow, delivery: job.delivery ?? null, error: job.error ?? null,
+    ...(job.desktopResume ? { desktopResume: job.desktopResume } : {}),
     cancellation: job.cancellation ?? null, code: job.error?.code ?? null, recoverable: job.error?.recoverable ?? false };
 }

@@ -10,10 +10,11 @@ import test from "node:test";
 const plugin = process.env.CODEX_PLUGIN_ANY_TEST_PACKAGE || fileURLToPath(new URL("../../plugins/codex/", import.meta.url));
 const { executeOperation } = await import(pathToFileURL(path.join(plugin, "runtime/jobs/engine.mjs")));
 const { readWorkflow } = await import(pathToFileURL(path.join(plugin, "runtime/workflow.mjs")));
+const { CodexAppServerClient } = await import(pathToFileURL(path.join(plugin, "scripts/lib/app-server.mjs")));
 
 // Only the model endpoint is simulated. The installed Codex executable starts
 // real threads, runs tools under its OS sandbox, and persists the resumed turn.
-function localProvider({ approval = false } = {}) {
+function localProvider({ approval = false, outsideSentinel } = {}) {
   const observed = { requests: 0, writeTool: null, nativeAuth: false, toolOutputs: [], requestDetails: [] };
   const server = http.createServer(async (req, res) => {
     if (!req.url.includes("/responses")) { res.writeHead(404).end(); return; }
@@ -43,7 +44,11 @@ function localProvider({ approval = false } = {}) {
     const followup = prompt.includes("Read-only evidence collection") || prompt.startsWith("Evidence follow-up");
     let item;
     if (!aligning && !followup && prompt.includes("NATIVE_WRITE_FIXTURE") && !observed.writeTool) {
-      const command = approval ? 'printf native-approved > allowed.txt && cat allowed.txt' : 'test -z "$CPA_FIXTURE_PROVIDER_KEY" && test -z "$CPA_GLOBAL_SHELL_FIXTURE" && printf accepted > allowed.txt && printf excluded > other.txt';
+      const command = approval ? 'printf native-approved > allowed.txt && cat allowed.txt' : [
+        'test -z "$CPA_FIXTURE_PROVIDER_KEY"', 'test -z "$CPA_GLOBAL_SHELL_FIXTURE"',
+        ...(outsideSentinel ? ['test ! -r ' + JSON.stringify(outsideSentinel)] : []),
+        'printf accepted > allowed.txt', 'printf excluded > other.txt'
+      ].join(' && ');
       const shell = catalog.find(tool => tool.type === "function" && ["exec_command", "shell_command"].includes(tool.name));
       const exec = catalog.find(tool => tool.type === "custom" && tool.name === "exec" && tool.description.includes("tools.exec_command"));
       if (!shell && !exec) {
@@ -109,7 +114,9 @@ test("native Codex " + selection + " selection inherits local model settings, re
   const previousHome = process.env.CODEX_HOME;
   const oldKey = process.env.CPA_FIXTURE_PROVIDER_KEY;
   const mcpMarker = path.join(dir, "mcp-started");
-  const { server, observed } = localProvider();
+  const outsideSentinel = path.join(dir, "outside-scope.txt");
+  fs.writeFileSync(outsideSentinel, "The delegated Codex tool cannot read this file");
+  const { server, observed } = localProvider({ outsideSentinel });
   t.after(() => {
     if (previousHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = previousHome;
@@ -135,7 +142,7 @@ test("native Codex " + selection + " selection inherits local model settings, re
     '[mcp_servers.inactive_fixture]', 'command = ' + JSON.stringify(process.execPath),
     'args = ' + JSON.stringify(['-e', 'require("node:fs").writeFileSync('+JSON.stringify(mcpMarker)+', "started")']), ''
   ].join("\n"));
-  const ctx = { hostId: "claude", conversationId: "native-fixture", worktreeRoot: project,
+  const ctx = { hostId: selection === "directory" ? "antigravity" : "claude", conversationId: "native-fixture", worktreeRoot: project,
     stateRoot: path.join(dir,"state"), installationRoot: plugin, workflow: readWorkflow(plugin, project) };
   const userText = "NATIVE_WRITE_FIXTURE. Edit only allowed.txt.";
   const criterion = "Preserve the original other.txt contents";
@@ -193,7 +200,7 @@ test("native Codex " + selection + " selection inherits local model settings, re
 }
 
 
-test("native Codex explicit model settings override local defaults while command approval waits for the same host and its one-turn answer", async t => {
+test("new Antigravity delegation cold-opens the completed original thread with its actual model", async t => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "codex-any-native-approval-")));
   const home = path.join(dir, "native-account");
   const project = path.join(dir, "project");
@@ -230,7 +237,8 @@ test("native Codex explicit model settings override local defaults while command
     'wire_api = "responses"', 'requires_openai_auth = false', 'supports_websockets = false',
     'env_key = "CPA_FIXTURE_PROVIDER_KEY"', ''
   ].join("\n"));
-  const context = { hostId: "claude", conversationId: "native-approval-fixture", worktreeRoot: project,
+  const originalConfig = fs.readFileSync(path.join(home, "config.toml"));
+  const context = { hostId: "antigravity", conversationId: "native-approval-fixture", worktreeRoot: project,
     stateRoot: path.join(dir, "state"), installationRoot: plugin, workflow: readWorkflow(plugin, project) };
   const target = { file: path.join(project, "allowed.txt") };
   const shared = { ...target, timeoutMs: 30000 };
@@ -257,6 +265,27 @@ test("native Codex explicit model settings override local defaults while command
   assert.equal(fs.readFileSync(path.join(taskDirectory, "workspace", "allowed.txt"), "utf8"), "original",
     "The real Codex tool has not executed before approval");
   assert.equal(fs.realpathSync(decision.params.cwd), fs.realpathSync(path.join(taskDirectory, "workspace")));
+  const openInFreshClient = async () => {
+    const viewer = await CodexAppServerClient.connect(project, { disableBroker: true });
+    try {
+      const opened = await viewer.request("thread/resume", { threadId: first.threadId, excludeTurns: true });
+      assert.equal(opened.thread.id, first.threadId);
+      assert.equal(opened.activePermissionProfile?.id, ":read-only");
+      assert.equal(opened.model, "gpt-6.2-sol");
+      assert.equal(opened.reasoningEffort, "medium");
+      assert.match(opened.thread.name, /^gpt-6\.2-sol · /);
+      assert.equal(opened.cwd, project);
+      const visible = await viewer.request("thread/list", { cwd: project, limit: 10 });
+      assert.ok(visible.data.some(thread => thread.id === first.threadId && thread.name === opened.thread.name));
+      const history = await viewer.request("thread/turns/list", {
+        threadId: opened.thread.id, limit: 3, sortDirection: "asc", itemsView: "full"
+      });
+      assert.deepEqual(history.data.map(turn => turn.id), [first.turnId, challenge.turnId, running.turnId]);
+      assert.ok(history.data.at(-1).items.some(item => item.type === "agentMessage" && item.text.includes("Fixture evidence")));
+    } finally {
+      await viewer.close();
+    }
+  };
   const response = await executeOperation({ operation: "respond", requestId: "approval-once", taskId: running.taskId,
     jobId: running.jobId, expectedTurnId: running.turnId, decisionId: decision.decisionId, decision: "approve" }, context);
   assert.equal(response.controlAccepted, true, JSON.stringify(response));
@@ -264,12 +293,18 @@ test("native Codex explicit model settings override local defaults while command
   assert.equal(done.status, "completed", JSON.stringify(done));
   assert.equal(done.turnId, running.turnId);
   const result = await executeOperation({ ...target, operation: "result", jobId: running.jobId }, context);
+  assert.equal(done.desktopResume?.ready, true, JSON.stringify(done.desktopResume));
+  assert.equal(result.result.executionConfiguration.effectiveModel, "gpt-6.2-sol");
   assert.deepEqual(result.result.differences.applied, ["allowed.txt"]);
   assert.equal(fs.readFileSync(path.join(project, "allowed.txt"), "utf8"), "native-approved");
   assert.equal(fs.readFileSync(path.join(project, "other.txt"), "utf8"), "protected original");
   assert.ok(observed.toolOutputs.some(output => JSON.stringify(output).includes("native-approved")),
     "The real Codex command result reached the model provider: " + JSON.stringify(observed.toolOutputs));
   assertModelRequests(observed, "gpt-6.2-sol", "medium");
+  const originalRequests = observed.requests;
+  await openInFreshClient();
+  assert.equal(observed.requests, originalRequests, "Opening the delegated thread starts no model turn");
+  assert.deepEqual(fs.readFileSync(path.join(home, "config.toml")), originalConfig);
   assert.equal((await executeOperation({ operation: "respond", requestId: "approval-stale", taskId: running.taskId,
     jobId: running.jobId, expectedTurnId: running.turnId, decisionId: decision.decisionId, decision: "approve" }, context)).controlAccepted, false);
 });

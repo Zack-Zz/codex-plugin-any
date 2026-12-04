@@ -30,6 +30,8 @@ When Codex returns, the host checks each criterion. For an answer such as “tes
 
 Ask “Have Codex review the previous items 2 and 3 in this worktree. Tell me whether the change is ready.” Then ask “Look at the concurrency condition in item 3 again.” For an edit, describe the desired result and target paths, for example “Fix finding 3 in `src/orders` and verify the two-request case.” The host continues the owned task with its saved scope and acceptance checks. Foreground and background support, native callbacks and model authentication depend on your installed host and Codex versions.
 
+When a new Antigravity delegation finishes, open the original conversation from the Codex Desktop sidebar under the source project. The default title begins with the model used for the latest completed delegated turn. Opening the conversation uses Codex's built-in read-only profile. A message you send from Codex Desktop uses that profile, which can read more local files than the delegated task. This integration requires a Codex CLI that supports `thread/settings/update`.
+
 Add a plain UTF-8 Markdown file at `.codex-plugin-any/workflow.md` in the target worktree to customize handoff, evidence and reply style. For example:
 
 ```markdown

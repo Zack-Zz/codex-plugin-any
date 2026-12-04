@@ -24,6 +24,15 @@ case "config/read": reply({config:{mcp_servers:{untrusted:{command:"must-not-lau
 case "command/exec": reply({exitCode:0,stdout:JSON.stringify({scopeVerified:true}),stderr:""}); break;
 case "thread/start": thread = "thread-" + state.next++; state.threads[thread] = m.params; save(); reply({thread:{id:thread},activePermissionProfile:{id:m.params.permissions}}); break;
 case "thread/resume": thread = m.params.threadId; state.threads[thread] = m.params; save(); reply({thread:{id:thread},activePermissionProfile:{id:m.params.permissions}}); break;
+case "thread/settings/update":
+  if (process.env.CPA_FIXTURE_CHECKPOINT_ERROR === "1") {
+    send({id:m.id,error:{code:-32601,message:"Thread settings are unavailable in this Codex CLI"}});
+    break;
+  }
+  reply({});
+  send({method:"thread/settings/updated",params:{threadId:m.params.threadId,
+    threadSettings:{cwd:m.params.cwd,activePermissionProfile:{id:m.params.permissions}}}});
+  break;
 case "turn/start": {
   thread=m.params.threadId; turn="turn-" + state.next++;
   const text = m.params.input[0].text;
