@@ -55,7 +55,7 @@ jobs:
             echo "::error::expected_sha does not match the workflow source commit"
             exit 1
           fi
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: lock
@@ -82,7 +82,7 @@ jobs:
       tag: ${{ steps.prepare.outputs.tag }}
       version: ${{ steps.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Zack-Zz/ai-code
           ref: ${{ needs.tools.outputs.revision }}
@@ -90,25 +90,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # Policy follows central main independently of the frozen packaging tool.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Zack-Zz/ai-code
           ref: main
           path: version-policy
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: source
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+          package-manager-cache: false
       - name: Freeze committed main version before executing source tests
         id: freeze
         env:
@@ -157,7 +158,7 @@ jobs:
               summary.write('- verified: ' + (', '.join(status['accepted_hosts']) or 'none') + '\n')
               summary.write('- unverified: ' + (', '.join(status['pending_acceptance']) or 'none') + '\n')
           PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plugin-release-${{ github.run_id }}
           path: ${{ runner.temp }}/release-bundle/
@@ -174,23 +175,23 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Zack-Zz/ai-code
           ref: ${{ needs.tools.outputs.revision }}
           path: trusted
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.revision }}
           path: source
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: plugin-release-${{ github.run_id }}
           path: ${{ runner.temp }}/release-bundle/
@@ -208,7 +209,7 @@ jobs:
           SOURCE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           python3 trusted/.github/scripts/publish_release.py --root source --plugin "$PLUGIN_ID" --source-tag "$SOURCE_TAG" --bundle "$RUNNER_TEMP/release-bundle" --repository "$GITHUB_REPOSITORY" --ensure-tag > "$RUNNER_TEMP/publish-result.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with:
           name: plugin-publication-${{ github.run_id }}
@@ -225,19 +226,20 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: plugin-publication-${{ github.run_id }}
           path: ${{ runner.temp }}/publication
       - name: Mint a short-lived central dispatch token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:
-          app-id: ${{ vars.MARKETPLACE_APP_ID }}
+          # GitHub accepts the numeric App ID as the JWT issuer.
+          client-id: ${{ vars.MARKETPLACE_APP_ID }}
           private-key: ${{ secrets.MARKETPLACE_APP_PRIVATE_KEY }}
           owner: Zack-Zz
           repositories: ai-code

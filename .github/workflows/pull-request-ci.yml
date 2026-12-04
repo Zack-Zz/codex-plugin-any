@@ -40,7 +40,7 @@ jobs:
         id: tools
         run: |
           node -e 'const lock = require("./plugins/codex/release/toolchain.lock.json"); if (lock.repository !== "Zack-Zz/ai-code" || !/^[a-f0-9]{40}$/.test(lock.revision)) process.exit(1); require("fs").appendFileSync(process.env.GITHUB_OUTPUT, "revision=" + lock.revision + "\n")'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Zack-Zz/ai-code
           ref: ${{ steps.tools.outputs.revision }}
