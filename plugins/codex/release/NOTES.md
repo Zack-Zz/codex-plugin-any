@@ -7,10 +7,30 @@
 - New Antigravity delegations can be reopened in the Codex Desktop sidebar under the original project after the delegated turn ends. The original thread keeps its messages and model settings. Its default title starts with the model reported for the latest completed delegated turn.
 - Codex Desktop opens those threads with its built-in read-only profile. Antigravity still runs delegated tools under the selected workspace and network restrictions. No global Codex configuration is required.
 
+#### Update Antigravity to 1.0.3
+
+After `ai-code` publishes 1.0.3, uninstall the previous version, install the fixed 1.0.3 directory, and confirm the installed version.
+
+```sh
+agy plugin uninstall codex-plugin-any && \
+agy plugin install 'https://github.com/Zack-Zz/ai-code/tree/main/published/antigravity/codex-plugin-any/1.0.3' && \
+agy plugin list
+```
+
 ### 中文
 
 - 新建的 Antigravity 委派在执行结束后，可从 Codex 桌面侧栏的原项目打开。原线程保留消息和模型设置，默认标题开头显示最近一轮已完成委派实际报告的模型。
 - Codex 桌面使用内置只读权限打开这些线程。Antigravity 委派执行仍遵守选定的工作区范围与联网限制。无需修改全局 Codex 配置。
+
+#### 将 Antigravity 插件更新到 1.0.3
+
+等 `ai-code` 市场登记 1.0.3 后，先卸载旧版，再从固定版本目录安装，最后确认安装版本。
+
+```sh
+agy plugin uninstall codex-plugin-any && \
+agy plugin install 'https://github.com/Zack-Zz/ai-code/tree/main/published/antigravity/codex-plugin-any/1.0.3' && \
+agy plugin list
+```
 
 ## 1.0.2
 
