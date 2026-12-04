@@ -19,6 +19,11 @@
   ],
   "resources": [
     {
+      "source": "assets/codex-plugin-any.png",
+      "target": "assets/codex-plugin-any.png",
+      "include": []
+    },
+    {
       "source": "LICENSE",
       "target": "LICENSE",
       "include": []
