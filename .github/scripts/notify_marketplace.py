@@ -20,7 +20,9 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def registration(receipt):
+def registration(receipt, *, runner_mode="hosted"):
+    if runner_mode not in ("hosted", "local"):
+        raise ValueError("Unknown marketplace runner mode")
     if (receipt.get("ok") is not True or receipt.get("publication_verified") is not True
             or receipt.get("published") is not True or receipt.get("draft") is not False
             or receipt.get("prerelease") is not False or receipt.get("kind") != "stable"):
@@ -37,8 +39,11 @@ def registration(receipt):
     digest = receipt["assets_sha256"].get(f"{PRODUCT}-{version}-release-bundle.zip", "")
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Missing verified release bundle digest")
-    return {"ref": "main", "inputs": {"plugin": PRODUCT, "version": version,
-            "release_id": str(release_id), "source_sha": revision, "bundle_sha256": digest}}
+    inputs = {"plugin": PRODUCT, "version": version, "release_id": str(release_id),
+              "source_sha": revision, "bundle_sha256": digest}
+    if runner_mode == "local":
+        inputs["runner_mode"] = "local"
+    return {"ref": "main", "inputs": inputs}
 
 
 def api(method, suffix, token, body=None):
@@ -86,7 +91,8 @@ def main():
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--observe-seconds", type=int, default=0)
     args = parser.parse_args()
-    payload = registration(json.loads(args.receipt.read_text(encoding="utf-8")))
+    payload = registration(json.loads(args.receipt.read_text(encoding="utf-8")),
+                           runner_mode=os.environ.get("MARKETPLACE_RUNNER_MODE") or "hosted")
     if args.preview:
         print(json.dumps(payload))
         return

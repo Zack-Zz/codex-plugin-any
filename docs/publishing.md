@@ -113,7 +113,16 @@ or private keys in chat, logs or source files.
 
 ## Build, publish and recover registration
 
-On source main, select **Build & publish plugins**, `plugin=codex-plugin-any`:
+On source main, select **Build & publish plugins**, `plugin=codex-plugin-any`.
+
+`runner_mode=hosted` is the default. Choose `local` explicitly when GitHub runner
+capacity is unavailable. Source preparation, publication, notification and the
+central registration run retain that choice; central plan/deploy also support
+`runner_mode` when dispatched separately. The workflow performs real tests and
+packaging on a dedicated macOS self-hosted runner, while GitHub Release writes,
+central marketplace writes and configured environment approvals remain in
+Actions. This is the shared `ai-code` plugin marketplace; GitHub Actions
+Marketplace is a separate service.
 
 1. `operation=build` runs checks and independent package verification and saves
    downloadable artifacts without remote tag, Release or market writes.
@@ -129,6 +138,58 @@ On source main, select **Build & publish plugins**, `plugin=codex-plugin-any`:
    the central terminal result and final marketplace records before reporting
    registration complete.
 
+## Recover unavailable runners
+
+Use the central [runner setup and recovery guide](https://github.com/Zack-Zz/ai-code/blob/main/docs/release-runners.md)
+before dispatching `runner_mode=local`. A repository runner registered only to
+this source cannot execute central jobs: personal-account repositories need two
+separate runner registrations, installation directories and work directories.
+Use a dedicated account or VM; keep both runners stopped outside authorized
+release work. Registration and machine configuration need their own explicit
+authorization and are not performed by the fallback helper.
+
+Inspect job logs and annotations first. A failed test/build is a real failure to
+fix; a notification lookup timeout is an unknown central result to investigate;
+an environment awaiting approval needs its reviewer. None establishes a runner
+capacity incident. When capacity is confirmed unavailable and the old run for
+this product is still active, cancel it and wait for its terminal status before
+switching; do not cancel an already terminal run. Do not run hosted
+and local publications concurrently. If the source Release is already public,
+recover only the central registration with the original verified facts below.
+Runner recovery does not increment a plugin version or replace same-version
+assets. After an interrupted upload/deploy, inspect tags, assets, receipts and
+central records before selecting the next step.
+
+Use the shared helper from the updated ai-code checkout. The default is a
+read-only JSON plan; `--dispatch` requires build authorization and only starts a
+local build at the same reviewed main SHA, never a publication:
+
+```sh
+python3 /absolute/path/to/ai-code/.github/scripts/release_fallback.py --repo Zack-Zz/codex-plugin-any --run-id OLD_RUN --plugin codex-plugin-any
+python3 /absolute/path/to/ai-code/.github/scripts/release_fallback.py --repo Zack-Zz/codex-plugin-any --run-id OLD_RUN --plugin codex-plugin-any --dispatch
+```
+
+It does not cancel old jobs. Automatic switching requires a terminal run with
+an explicit hosted runner-allocation annotation, no business test failure and
+unchanged main SHA. If main advanced, review current source and explicitly build
+that full SHA. After a successful local build, publish with its exact `head_sha`
+as `expected_sha`, within the user's publication authorization:
+
+```sh
+gh workflow run release.yml --repo Zack-Zz/codex-plugin-any --ref main -f plugin=codex-plugin-any -f operation=build -f runner_mode=local -f expected_sha=REVIEWED_MAIN_SHA
+gh workflow run release.yml --repo Zack-Zz/codex-plugin-any --ref main -f plugin=codex-plugin-any -f operation=publish -f runner_mode=local -f expected_sha=LOCAL_BUILD_HEAD_SHA
+```
+
+These are sequential operations: wait for build success before the second
+command. If main changed, stop and review it again; do not use an old failure
+to publish new commits automatically. Retain run URLs and follow terminal states.
+
+A legacy run titled only `Build & publish plugins / 构建与发布插件` does not bind
+the product and returns `manual_review`. Even with a confirmed capacity warning,
+verify its original product and source through inputs/logs, then explicitly
+build the reviewed main SHA with `expected_sha`; the helper's `--plugin` value
+is not proof of the old run's product.
+
 If content is already public, skip a new source publication. Inspect the original
 publication receipt and existing central runs, then recover notification or run
 the central registration workflow with the original verified `plugin`, `version`,
@@ -137,6 +198,17 @@ Release and complete bundle; do not replace them with current HEAD or invented
 values. `already_deployed` means identical facts were verified; `superseded`
 means an older release did not replace the latest pointer. Changed same-version
 bytes require a new content change/version, not tag movement or asset replacement.
+
+When only central capacity is unavailable, wait for the old registration's
+terminal state, then dispatch central main with the original verified receipt
+fields and `runner_mode=local`:
+
+```sh
+gh workflow run register-external-release.yml --repo Zack-Zz/ai-code --ref main -f plugin=codex-plugin-any -f version=VERSION -f release_id=RELEASE_ID -f source_sha=SOURCE_SHA -f bundle_sha256=BUNDLE_SHA256 -f runner_mode=local
+```
+
+This does not republish the source Release. Keep the central environment review
+and verify the final records after the replacement run.
 
 For final read-only checking from central, fetch the required source/tag objects
 and use:

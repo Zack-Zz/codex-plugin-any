@@ -1,6 +1,6 @@
 请构建并正式发布 codex-plugin-any 这个插件，再验证它在共享 ai-code 市场中的条目。Claude Code、ZCode、Antigravity 使用这个插件的同一个版本。
 
-源仓是 /Users/zhouze/Documents/git_projects/codex-plugin-any，中央市场和维护工具在 /Users/zhouze/Documents/git_projects/ai-code。请先阅读两仓 docs/publishing.zh-CN.md、适用的 AGENTS.md 和 ai-code 的项目发布技能。我授权你复审、修复、验证、提交并推送这次发布需要的改动，在 GitHub 触发构建、正式发布和中央市场登记，并跟到终态。先检查两仓未提交内容，保留其他工作。发布范围仅含产品 ID codex-plugin-any。
+源仓是 /Users/zhouze/Documents/git_projects/codex-plugin-any，中央市场和维护工具在 /Users/zhouze/Documents/git_projects/ai-code。请先阅读两仓 docs/publishing.zh-CN.md、适用的 AGENTS.md、ai-code 的 docs/release-runners.zh-CN.md 和项目发布技能。我授权你复审、修复、验证、提交并推送这次发布需要的改动，在 GitHub 触发构建、正式发布和中央市场登记，并跟到终态。先检查两仓未提交内容，保留其他工作。发布范围仅含产品 ID codex-plugin-any。这里是 ai-code 插件市场，不是 GitHub Actions Marketplace。该授权不包括创建机器账号、安装/注册 runner、修改全局配置或用户机器上的插件安装。
 
 1. 确定版本。取回完整的源仓历史和标签，查看源仓 GitHub Release 和中央市场当前记录，然后运行
    python3 /Users/zhouze/Documents/git_projects/ai-code/tooling/plugin_tool.py release version-status --root /Users/zhouze/Documents/git_projects/codex-plugin-any --plugin codex-plugin-any
@@ -8,8 +8,13 @@
 
 2. 验证并交付源码。复审两个项目这次的本地改动，运行各自门禁。源仓执行 npm ci、npm test、npm run build 和 npm run test:native。按 plugins/codex/release/toolchain.lock.json 在临时目录准备干净的 ai-code checkout，用 scripts/check-packages.py --tools <固定工具目录> 构建并核对三个宿主包。版本判断使用更新后的中央工具，制品继续使用既定打包版本。先把中央版本检查和来源登记交付到 ai-code/main，再把源仓发布所需内容交付到其 main。
 
-3. 运行发布。核对源仓 plugin-release、中央 plugin-marketplace 环境和 GitHub App 配置。通知作业需要 MARKETPLACE_APP_ID、MARKETPLACE_APP_PRIVATE_KEY，以及 App 对中央仓的 Actions 写权限。使用已有安全认证；若需要人工审批，给出 GitHub 运行链接和所需操作，凭证只在对应的安全入口配置。需要发布时，在源仓 main 的 release.yml 选择 plugin=codex-plugin-any，先运行 operation=build，成功后运行 operation=publish。保留既有不可变标签和同版附件。
+3. 运行发布。核对源仓 plugin-release、中央 plugin-marketplace 环境和 GitHub App 配置。通知作业需要 MARKETPLACE_APP_ID、MARKETPLACE_APP_PRIVATE_KEY，以及 App 对中央仓的 Actions 写权限。使用已有安全认证；若需要人工审批，给出 GitHub 运行链接和所需操作，凭证只在对应的安全入口配置。默认在源仓 main 的 release.yml 选择 plugin=codex-plugin-any、runner_mode=hosted，先运行 operation=build，成功后以相同 head_sha 填 expected_sha 运行 operation=publish。保留既有不可变标签和同版附件。
 
-4. 确认市场。跟进源仓通知返回的中央 register-external-release.yml 运行直至完成。通知仅观察 120 秒。失败时先核对 Release、已有中央运行及回执，使用同一 plugin、version、release_id、source_sha、bundle_sha256 重试。各字段从已验证的原 Release 取得。
+   云端资源不可用时，先读 jobs、annotations 和日志：业务测试失败需要调查修复；queued 本身不证明缺资源；环境待审批需要审核人；通知查找超时意味着中央结果未知，要查已有运行。辅助程序只在确认 hosted runner 未获分配时自动调度 local build。若失败在 macOS 原生检查，可对原 SHA 显式运行 local build 作诊断，保留两边日志并查清差异。先核对同产品旧运行；仍活跃时取消并等待终态，已终态则不再取消，确认是否已有中央作业；不并行 hosted/local 发布，不取消其他产品。辅助程序不自动取消。
+   先只读：python3 /Users/zhouze/Documents/git_projects/ai-code/.github/scripts/release_fallback.py --repo Zack-Zz/codex-plugin-any --run-id <旧运行 ID> --plugin codex-plugin-any
+   核对计划后在本次构建授权内加 --dispatch。它只对旧终态、有明确 runner 分配失败告警、无业务测试失败、main 未变化且支持 local 的情况启动 local build，expected_sha 绑定原 SHA，不会 publish。main 已前进时，复核当前提交，显式用 gh workflow run release.yml --repo Zack-Zz/codex-plugin-any --ref main -f plugin=codex-plugin-any -f operation=build -f runner_mode=local -f expected_sha=<已复核当前 main SHA>。不能借旧失败自动发布新提交。旧版运行名未绑定产品时，辅助程序返回 manual_review；即使资源告警属实，也要通过原运行输入/日志核对产品和源码，再显式以 expected_sha 绑定已审 main SHA 运行 local build，不能用 --plugin 参数反推原产品。
+   Local build 成功后才启动 operation=publish、runner_mode=local，以成功 build 的 head_sha 填 expected_sha；主分支变化时重新复核。两个人账号仓库须各自预先登记 self-hosted、macOS、ai-code-release-local runner，安装目录、配置和 work dir 分开；源仓 runner 不会自动服务中央仓。使用专用隔离 macOS 账号或 VM，未注册/Offline 时按指南报告前提，不擅自安装。保留真实测试、验包、Release 回读与环境审批。
 
-5. 交付结果。回读公开 Release 附件，运行中央 marketplace check，逐端按产品 ID 核对共享市场条目、版本和安装来源。有原生搜索环境时验证能否搜到，缺少环境时区分清单核验与宿主实测。返回版本、两仓提交、构建 / 发布 / 登记运行和 Release 链接，以及仍待验证的事项。此次任务只涉及发布和市场核验，用户机器上的插件安装和全局宿主配置由用户另行决定。
+4. 确认市场。跟进源仓通知返回的中央 register-external-release.yml 运行直至完成。通知仅观察 120 秒。失败/中断时先核对 Release、附件、已有中央运行、市场记录及回执；取消不等于回滚。使用同一 plugin、version、release_id、source_sha、bundle_sha256 重试，各字段从已验证的原 Release 取得。源仓已公开时不重发、不升号，只恢复缺失的中央登记。中央缺 runner 时，在旧登记运行终态后用 gh workflow run register-external-release.yml --repo Zack-Zz/ai-code --ref main -f plugin=codex-plugin-any -f version=<原版本> -f release_id=<原 Release ID> -f source_sha=<原冻结 SHA> -f bundle_sha256=<原 bundle 哈希> -f runner_mode=local，仍保留中央环境审批。
+
+5. 交付结果。回读公开 Release 附件，运行中央 marketplace check，逐端按产品 ID 核对共享市场条目、版本和安装来源。有原生搜索环境时验证能否搜到，缺少环境时区分清单核验与宿主实测。返回版本、两仓提交、构建 / 发布 / 登记运行和 Release 链接、runner 模式及仍待验证事项。使用本地 runner 时，相关运行终态后按指南停止两个前台 runner 并确认 Offline；无权限代操作时交付明确停用步骤。用户机器上的插件安装和全局宿主配置由用户另行决定。

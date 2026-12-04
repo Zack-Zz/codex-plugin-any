@@ -92,7 +92,13 @@ Agent 在用户授权内准备和启动；配置环境审核人时，由有资�
 
 ## 构建、发布与恢复登记
 
-在源仓 main 选择 **Build & publish plugins**，`plugin=codex-plugin-any`：
+在源仓 main 选择 **Build & publish plugins**，`plugin=codex-plugin-any`。
+
+`runner_mode` 默认 `hosted`，确认 GitHub runner 资源不可用后显式选择 `local`。
+源仓准备、发布、通知和中央登记沿用该选择；单独调度中央入口时，其 plan/deploy
+同样支持 `runner_mode`。工作流在专用 macOS self-hosted runner 执行真实测试和
+打包，GitHub Release、中央市场写入及已配置的环境审批继续经过 Actions。
+这里的市场是共享 `ai-code` 插件市场，与 GitHub Actions Marketplace 是两回事。
 
 1. `operation=build` 检查、独立验包并保存可下载 artifacts，不远端写 tag、Release
    或市场。
@@ -103,11 +109,62 @@ Agent 在用户授权内准备和启动；配置环境审核人时，由有资�
 4. 跟进中央只读 plan 和受 `plugin-marketplace` 保护的 deploy。通知仅观察 120 秒，
    源仓运行成功时，市场仍可能 pending；读取中央终态和最终市场记录后再说登记完成。
 
+## 恢复不可用的 runner
+
+选择 `runner_mode=local` 前，先按中央的[runner 配置与恢复指南](https://github.com/Zack-Zz/ai-code/blob/main/docs/release-runners.zh-CN.md)
+准备环境。只登记到源仓的 runner 不能执行中央作业：个人账号下两仓须分别注册，
+安装目录、runner 配置和工作目录各自独立。使用专用账号或 VM，授权发布以外保持
+两端 runner 停止。注册与机器配置另需明确授权，fallback 辅助程序不会代为安装。
+
+先看作业日志和 annotations。测试/构建失败需要修复真实失败；通知查找超时意味着
+中央结果未知，要继续查找；等待环境审批时需要审核人处理。这些都不能据此认定
+runner 无资源。确认资源不可用后，本产品旧运行仍活跃时先取消并等待终态，
+再切换；已到终态则不再取消。不要
+并行启动 hosted 与 local 发布。源仓 Release 已公开时，只使用下方原已验证事实
+恢复中央登记。runner 恢复不升插件版本、不替换同版资产。上传或部署中断后，先查
+标签、附件、回执和中央记录，再决定下一步。
+
+从已更新 ai-code checkout 使用共享辅助程序。默认输出只读 JSON 计划；
+`--dispatch` 需要本次构建授权，且只在同一已复核 main SHA 启动 local build，
+不会发布：
+
+```sh
+python3 /ai-code绝对路径/.github/scripts/release_fallback.py --repo Zack-Zz/codex-plugin-any --run-id OLD_RUN --plugin codex-plugin-any
+python3 /ai-code绝对路径/.github/scripts/release_fallback.py --repo Zack-Zz/codex-plugin-any --run-id OLD_RUN --plugin codex-plugin-any --dispatch
+```
+
+辅助程序不取消旧作业。自动切换要求旧运行已到终态、有明确 hosted runner
+分配失败注释、没有业务测试失败，且 main SHA 未变。main 前进时，复核当前源码
+后显式构建其完整 SHA。Local build 成功后，再在用户发布授权内以它的确切
+`head_sha` 作为 `expected_sha` 发布：
+
+```sh
+gh workflow run release.yml --repo Zack-Zz/codex-plugin-any --ref main -f plugin=codex-plugin-any -f operation=build -f runner_mode=local -f expected_sha=REVIEWED_MAIN_SHA
+gh workflow run release.yml --repo Zack-Zz/codex-plugin-any --ref main -f plugin=codex-plugin-any -f operation=publish -f runner_mode=local -f expected_sha=LOCAL_BUILD_HEAD_SHA
+```
+
+两条命令依次执行：build 成功后才能运行第二条。main 变化则停止并重新复核，
+不能用旧失败自动发布新提交。保留运行链接并跟到终态。
+
+旧版运行名只有 `Build & publish plugins / 构建与发布插件`，未绑定产品，会返回
+`manual_review`。即使容量告警属实，也要通过原输入/日志核对产品和源码，再以
+`expected_sha` 绑定已审 main SHA 显式构建；辅助程序的 `--plugin` 值不能证明
+旧运行属于该产品。
+
 内容已公开则跳过新发版。先核对原发布回执和已有中央运行，再恢复通知或在中央
 登记入口提交原已验证的 `plugin`、`version`、`release_id`、`source_sha`、
 `bundle_sha256`。与未变 Release 和完整 bundle 核对，不以当前 HEAD 代替，不猜测
 字段。`already_deployed` 表示相同事实已核对；`superseded` 表示旧版没有替换最新
 指针。同版本字节冲突不能靠移动标签或覆盖资产修复，应按真实内容变化准备新版本。
+
+只有中央资源不可用时，先等待旧登记运行终态，再用原已验证回执字段从中央 main
+调度 `runner_mode=local`：
+
+```sh
+gh workflow run register-external-release.yml --repo Zack-Zz/ai-code --ref main -f plugin=codex-plugin-any -f version=VERSION -f release_id=RELEASE_ID -f source_sha=SOURCE_SHA -f bundle_sha256=BUNDLE_SHA256 -f runner_mode=local
+```
+
+这不重新公开源仓 Release。保留中央环境审批，在替代运行结束后核对最终记录。
 
 在中央仓只读验证最终状态，先取回所需源仓/tag 对象，再运行：
 

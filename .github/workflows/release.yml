@@ -1,4 +1,5 @@
 name: Build & publish plugins / 构建与发布插件
+run-name: Release ${{ inputs.plugin }} / ${{ inputs.operation }} / ${{ inputs.runner_mode || 'hosted' }}
 
 on:
   workflow_dispatch:
@@ -15,6 +16,17 @@ on:
         default: build
         type: choice
         options: [build, publish]
+      runner_mode:
+        description: Runner / 执行器（local requires a dedicated macOS runner）
+        required: false
+        default: hosted
+        type: choice
+        options: [hosted, local]
+      expected_sha:
+        description: Expected workflow source commit / 预期工作流源码提交（可留空）
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -25,14 +37,24 @@ env:
 concurrency:
   group: plugin-release-${{ github.repository }}-${{ inputs.plugin }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   tools:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner_mode == 'local' && '["self-hosted","macOS","ai-code-release-local"]' || '["ubuntu-latest"]') }}
     outputs:
       revision: ${{ steps.lock.outputs.revision }}
     steps:
+      - name: Verify expected source commit
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          ACTUAL_SHA: ${{ github.sha }}
+        run: |
+          if [ -n "$EXPECTED_SHA" ] && [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+            echo "::error::expected_sha does not match the workflow source commit"
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -50,7 +72,7 @@ jobs:
   prepare:
     needs: tools
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: macos-26-intel
+    runs-on: ${{ fromJSON(inputs.runner_mode == 'local' && '["self-hosted","macOS","ai-code-release-local"]' || '["macos-26-intel"]') }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -96,12 +118,16 @@ jobs:
           git -C source fetch --no-tags origin main:refs/remotes/origin/main
           python3 version-policy/.github/scripts/prepare_release.py --root source --plugin "$PLUGIN_ID" --check-version-only --revision "$DISPATCH_SHA"
           python3 trusted/.github/scripts/prepare_release.py --root source --plugin "$PLUGIN_ID" --from-main --revision "$DISPATCH_SHA" --check-source-only
+      - name: Install pinned Codex in runner temporary storage
+        run: |
+          CODEX_PREFIX="$(mktemp -d "$RUNNER_TEMP/codex-cli.XXXXXX")"
+          npm install --global --prefix "$CODEX_PREFIX" --cache "$RUNNER_TEMP/npm-cache" @openai/codex@0.173.0
+          echo "$CODEX_PREFIX/bin" >> "$GITHUB_PATH"
       - name: Test frozen source with read permissions
         working-directory: source
         run: |
           npm ci --no-audit --no-fund
           npm test
-          npm install --global @openai/codex@0.173.0
           npm run build
           npm run test:native
       - name: Validate frozen source with trusted tools
@@ -142,7 +168,7 @@ jobs:
   publish:
     if: ${{ inputs.operation == 'publish' && github.ref == 'refs/heads/main' }}
     needs: [tools, prepare]
-    runs-on: macos-26-intel
+    runs-on: ${{ fromJSON(inputs.runner_mode == 'local' && '["self-hosted","macOS","ai-code-release-local"]' || '["macos-26-intel"]') }}
     timeout-minutes: 15
     environment: plugin-release
     permissions:
@@ -193,7 +219,7 @@ jobs:
   notify-marketplace:
     if: ${{ needs.publish.result == 'success' && needs.prepare.outputs.kind == 'stable' && github.ref == 'refs/heads/main' }}
     needs: [prepare, publish]
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner_mode == 'local' && '["self-hosted","macOS","ai-code-release-local"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 8
     environment: plugin-release
     permissions:
@@ -219,4 +245,5 @@ jobs:
       - name: Register the verified Release
         env:
           MARKETPLACE_DISPATCH_TOKEN: ${{ steps.app.outputs.token }}
+          MARKETPLACE_RUNNER_MODE: ${{ inputs.runner_mode }}
         run: python3 .github/scripts/notify_marketplace.py "$RUNNER_TEMP/publication/publish-result.json" --observe-seconds 120
